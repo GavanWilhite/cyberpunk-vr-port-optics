@@ -310,26 +310,31 @@ fn gaze_select_reset() {
         s.reset();
     }
 }
-/// The scanner's coming and going with the eyes, and once a second what the hook did.
+/// The scanner is up with the eyes (the hook's last word), kept without a lock for the hook's many calls.
+static GAZE_SCANNING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// The scanner's coming and going with the eyes, and once a second what the hook did. With the log quiet this is an
+/// atomic swap and nothing else.
 fn gaze_log_tick(scanning: bool, outcome: Option<fn(&mut GazeLog)>) {
+    let changed = GAZE_SCANNING.swap(scanning, Ordering::Relaxed) != scanning;
     let level = gaze_log_level();
-    if level < 1 && !scanning {
+    if level < 1 {
+        return;
+    }
+    if !changed && !scanning {
         return;
     }
     let now = now_ms();
     let mut g = GAZE_LOG.lock().unwrap_or_else(|p| p.into_inner());
-    if scanning != g.scanning {
+    if changed || scanning != g.scanning {
         g.scanning = scanning;
         // SAFETY: cvr-xr's export.
         let source = unsafe { cvr_eye_gaze_source() };
-        if level >= 1 {
-            cvr_host::log!(
-                "[gaze-select] scanner {}: the target {} (gaze source {})\n",
-                if scanning { "UP" } else { "down" },
-                if scanning { "follows the eyes" } else { "is the head's again" },
-                ["none", "eye", "hold"].get(source as usize).copied().unwrap_or("?")
-            );
-        }
+        cvr_host::log!(
+            "[gaze-select] scanner {}: the target {} (gaze source {})\n",
+            if scanning { "UP" } else { "down" },
+            if scanning { "follows the eyes" } else { "is the head's again" },
+            ["none", "eye", "hold"].get(source as usize).copied().unwrap_or("?")
+        );
         gaze_trace(&format!("\"ev\":\"select\",\"step\":\"scanner\",\"up\":{scanning},\"source\":{source}"));
         (g.since_ms, g.calls, g.turned, g.no_point, g.not_player, g.refused) = (now, 0, 0, 0, 0, 0);
     }
@@ -341,20 +346,20 @@ fn gaze_log_tick(scanning: bool, outcome: Option<fn(&mut GazeLog)>) {
         count(&mut g);
     }
     if now.wrapping_sub(g.since_ms) >= 1000 {
-        if level >= 1 {
-            cvr_host::log!(
-                "[gaze-select] {} look-at updates: {} turned onto the eyes' point, {} without a point, {} not the player's ray, {} refused\n",
-                g.calls,
-                g.turned,
-                g.no_point,
-                g.not_player,
-                g.refused
-            );
+        cvr_host::log!(
+            "[gaze-select] {} look-at updates: {} turned onto the eyes' point, {} without a point, {} not the player's ray, {} refused\n",
+            g.calls,
+            g.turned,
+            g.no_point,
+            g.not_player,
+            g.refused
+        );
+        if level >= 2 {
+            gaze_trace(&format!(
+                "\"ev\":\"turn\",\"calls\":{},\"turned\":{},\"no_point\":{},\"not_player\":{},\"refused\":{}",
+                g.calls, g.turned, g.no_point, g.not_player, g.refused
+            ));
         }
-        gaze_trace(&format!(
-            "\"ev\":\"turn\",\"calls\":{},\"turned\":{},\"no_point\":{},\"not_player\":{},\"refused\":{}",
-            g.calls, g.turned, g.no_point, g.not_player, g.refused
-        ));
         (g.since_ms, g.calls, g.turned, g.no_point, g.not_player, g.refused) = (now, 0, 0, 0, 0, 0);
     }
 }

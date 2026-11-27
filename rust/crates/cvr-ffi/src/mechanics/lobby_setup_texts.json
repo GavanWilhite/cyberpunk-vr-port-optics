@@ -43,7 +43,8 @@
 "gazeWaiting": "No eye tracking is arriving. In SteamVR open Settings > Steam Link and share eye tracking with applications, then close the SteamVR dashboard.",
 "gazeNoGaze": "No eye tracking arrived during the run.",
 "gazeUnsteady": "The eyes did not settle on a light. Look straight at each one.",
-"gazeBadFit": "The run was not better than the calibration in use, which is kept."
+"gazeBadFit": "The run was not better than the calibration in use, which is kept.",
+"gazeNotShown": "The lights could not be shown here. Skip, and calibrate later in the game: VR settings > Controls > Eye tracking."
 },
 "ru-ru": {
 "title": "Настройка",

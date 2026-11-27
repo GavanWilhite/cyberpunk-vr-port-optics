@@ -2548,19 +2548,23 @@ fn eye_tracking_settings() {
             gaze::calibration_cancel();
         }
         ui::progress_bar(run.progress, 280.0, 0.0);
+        if run.hidden {
+            ui::text_colored(WARN, c"Close this window: the lights are behind it. The run waits for you.", &[]);
+        }
     } else {
         let can = matches!(status, Status::Tracking | Status::Lost | Status::Waiting);
         ui::begin_disabled(!can);
         if ui::button(c"Calibrate eye tracking") {
             gaze::calibration_start();
         }
-        ui::tooltip(c"About 15 seconds: nine lights appear one after another. Keep your head still and look at each\nuntil it turns green. Close this window first so nothing covers them.\nThe new calibration is kept only if it is better than the one in use.");
+        ui::tooltip(c"About 15 seconds: nine lights appear one after another. Keep your head still and look at each\nuntil it turns green. The run starts once this window is closed.\nThe new calibration is kept only if it is better than the one in use.");
         ui::end_disabled();
         match (run.phase, run.failure) {
             (3, _) => ui::text_colored(GOOD, c"Calibrated: %.1f degrees off on the check targets (before: %.1f).", &[Arg::F(run.check_deg as f64), Arg::F(run.previous_check_deg as f64)]),
             (4, 1) => ui::text_colored(WARN, c"Last run: no eye tracking arrived.", &[]),
             (4, 2) => ui::text_colored(WARN, c"Last run: the eyes did not settle on a light.", &[]),
             (4, 3) => ui::text_colored(WARN, c"Last run: not kept (%.1f degrees off; the one in use: %.1f).", &[Arg::F(run.check_deg as f64), Arg::F(run.previous_check_deg as f64)]),
+            (4, gaze::FAILURE_NOT_SHOWN) => ui::text_colored(WARN, c"Last run: its lights could not be shown (this window was left open?).", &[]),
             _ => {}
         }
     }
@@ -2596,7 +2600,7 @@ fn eye_tracking_settings() {
     ui::tooltip(c"For bug reports. A line every second: rates, angles and every state change, in cyberpunkvrport.log.\nEvery sample: also log\\gaze_trace.jsonl, one JSON object per sample and per decision (up to 48 MB).");
     ui::end_disabled();
     if v != before {
-        gaze::set_settings(v);
+        gaze::edit_settings(&before, &v);
     }
 }
 /// The CONTROLS section's page: `static int page=0;` -- GENERAL, DRIVING, BINDINGS.

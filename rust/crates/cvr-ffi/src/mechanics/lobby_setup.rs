@@ -93,7 +93,7 @@ fn gaze_offered() -> bool {
 /// What the eye tracking's page shows, as one word: the page is drawn again when it changes.
 fn gaze_shown() -> String {
     let v = cvr_xr::eye_gaze::calibration_view();
-    format!("gaze{}:{}:{}:{}", cvr_xr::eye_gaze::cvr_eye_gaze_status(), v.phase, v.failure, v.index)
+    format!("gaze{}:{}:{}:{}:{}", cvr_xr::eye_gaze::cvr_eye_gaze_status(), v.phase, v.failure, v.index, v.hidden)
 }
 /// The eye tracking's calibration (cvr-xr eye_gaze.rs runs it, cvr-render overlay_gaze.rs draws its lights): offered
 /// after the height on a headset whose runtime gives eye tracking; skipping keeps the measured default.
@@ -127,6 +127,7 @@ fn gaze_page() -> PageRef {
                     let why = match run.failure {
                         1 => "gazeNoGaze",
                         2 => "gazeUnsteady",
+                        gaze::FAILURE_NOT_SHOWN => "gazeNotShown",
                         _ => "gazeBadFit",
                     };
                     rows.push(Row { text: true, warn: true, ..Row::new("failed", &tx(why)) });

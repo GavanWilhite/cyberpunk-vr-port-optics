@@ -19,6 +19,8 @@ pub struct Config {
     pub fit_targets: &'static [[f32; 2]],
     /// The targets the fit is judged on.
     pub check_targets: &'static [[f32; 2]],
+    /// Before the first target: time to put the eyes where the lights will be (nothing shows, nothing is read).
+    pub ready_s: f32,
     /// No reading is taken for this long after a target appears (the eye's travel and the reaction).
     pub settle_s: f32,
     /// The reading has stayed within `steady_deg` of its own mean for this long: the eye rests.
@@ -41,6 +43,7 @@ impl Default for Config {
         Config {
             fit_targets: &FIT_TARGETS,
             check_targets: &CHECK_TARGETS,
+            ready_s: 1.5,
             settle_s: 0.45,
             steady_s: 0.25,
             steady_deg: 1.0,
@@ -65,6 +68,8 @@ pub enum Failure {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
     Idle,
+    /// The run has begun and no target shows yet.
+    Ready,
     /// A target shows; the eye is travelling or not yet at rest.
     Settling,
     /// The eye rests on the target and is being read.
@@ -77,8 +82,6 @@ pub enum Event {
     None,
     /// Target `index` of `count` shows.
     TargetShown { index: usize },
-    /// Target `index` taken: the raw reading's median and how far the samples spread around it (degrees).
-    TargetTaken { index: usize, raw: [f32; 2], spread_deg: f32, samples: u32 },
     Finished(Outcome),
     Failed(Failure),
 }
@@ -92,6 +95,14 @@ pub struct Outcome {
     pub check_residual_deg: f32,
     pub previous_check_residual_deg: f32,
 }
+/// A target's reading: the raw median and how far its samples spread around it (degrees).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Taken {
+    pub index: usize,
+    pub raw: [f32; 2],
+    pub spread_deg: f32,
+    pub samples: u32,
+}
 /// One tick's view for whoever draws it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct View {
@@ -104,6 +115,8 @@ pub struct View {
     /// 0 .. 1 through the whole run.
     pub progress: f32,
     pub event: Event,
+    /// The target read on this tick (whatever `event` says: the last target's reading ends the run).
+    pub taken: Option<Taken>,
 }
 
 const MAX_SAMPLES: usize = 256;
@@ -132,6 +145,8 @@ pub struct Session {
     fit: Option<Calibration>,
     fit_residual: f32,
     outcome: Option<Outcome>,
+    ready_left_s: f32,
+    just_taken: Option<Taken>,
 }
 impl Session {
     pub const fn new(config: Config) -> Session {
@@ -154,13 +169,15 @@ impl Session {
             fit: None,
             fit_residual: 0.0,
             outcome: None,
+            ready_left_s: 0.0,
+            just_taken: None,
         }
     }
     pub fn phase(&self) -> Phase {
         self.phase
     }
     pub fn running(&self) -> bool {
-        matches!(self.phase, Phase::Settling | Phase::Sampling)
+        matches!(self.phase, Phase::Ready | Phase::Settling | Phase::Sampling)
     }
     pub fn outcome(&self) -> Option<Outcome> {
         self.outcome
@@ -181,7 +198,8 @@ impl Session {
         let config = self.config;
         *self = Session::new(config);
         self.previous = previous;
-        self.phase = Phase::Settling;
+        self.ready_left_s = config.ready_s;
+        self.phase = if config.ready_s > 0.0 { Phase::Ready } else { Phase::Settling };
     }
     pub fn cancel(&mut self) {
         if self.running() {
@@ -208,7 +226,14 @@ impl Session {
         let dt = if dt_s.is_finite() { dt_s.clamp(0.0, 0.25) } else { 0.0 };
         let raw = raw.filter(|r| r[0].is_finite() && r[1].is_finite());
         let mut event = Event::None;
-        if self.running() {
+        self.just_taken = None;
+        if self.phase == Phase::Ready {
+            // Runs on with or without a reading: silence is judged once a target shows.
+            self.ready_left_s -= dt;
+            if self.ready_left_s <= 0.0 {
+                self.phase = Phase::Settling;
+            }
+        } else if self.running() {
             self.clock_s += dt;
             match raw {
                 None => {
@@ -225,7 +250,8 @@ impl Session {
                 }
             }
         }
-        View { phase: self.phase, target: if self.running() { self.target(self.index) } else { None }, index: self.index, count: self.count(), progress: self.progress(), event }
+        let showing = matches!(self.phase, Phase::Settling | Phase::Sampling);
+        View { phase: self.phase, target: if showing { self.target(self.index) } else { None }, index: self.index, count: self.count(), progress: self.progress(), event, taken: self.just_taken }
     }
     fn progress(&self) -> f32 {
         match self.phase {
@@ -308,6 +334,7 @@ impl Session {
         let truth = self.target(index).unwrap_or([0.0; 2]);
         self.taken[self.taken_count] = (raw, truth);
         self.taken_count += 1;
+        self.just_taken = Some(Taken { index, raw, spread_deg: spread, samples });
         self.index += 1;
         let fit_n = self.config.fit_targets.len();
         if self.index == fit_n {
@@ -327,7 +354,7 @@ impl Session {
         }
         self.phase = Phase::Settling;
         self.begin_target();
-        Event::TargetTaken { index, raw, spread_deg: spread, samples }
+        Event::None
     }
     fn finish(&mut self) -> Event {
         let Some(fit) = self.fit else { return self.fail(Failure::BadFit) };
@@ -387,14 +414,18 @@ mod tests {
         s.start(Calibration::IDENTITY);
         let mut shown = 0;
         let mut taken = 0;
-        let last = run(&mut s, &ERROR, 0.07, |v| match v.event {
-            Event::TargetShown { .. } => shown += 1,
-            Event::TargetTaken { .. } => taken += 1,
-            _ => {}
+        let last = run(&mut s, &ERROR, 0.07, |v| {
+            if matches!(v.event, Event::TargetShown { .. }) {
+                shown += 1;
+            }
+            if let Some(t) = v.taken {
+                assert_eq!(t.index, taken, "every target's reading is reported, in order");
+                taken += 1;
+            }
         });
         assert_eq!(last.phase, Phase::Done, "{last:?}");
         assert_eq!(last.progress, 1.0);
-        assert!(shown >= 9 && taken == 8, "shown {shown} taken {taken} (the last target's taking is the finish)");
+        assert!(shown == 9 && taken == 9, "shown {shown} taken {taken}");
         let o = s.outcome().unwrap();
         assert!(o.fit_residual_deg < 0.2 && o.check_residual_deg < 0.3, "{o:?}");
         assert!(o.previous_check_residual_deg > 2.0, "uncalibrated, the tracker was off by degrees: {o:?}");
@@ -411,14 +442,34 @@ mod tests {
         let mut ticks = 0;
         run(&mut s, &ERROR, 0.05, |_| ticks += 1);
         let seconds = ticks as f32 * DT;
-        assert!((8.0..20.0).contains(&seconds), "{seconds} s");
+        assert!((9.0..20.0).contains(&seconds), "{seconds} s");
+    }
+    #[test]
+    fn nothing_is_read_before_the_first_light() {
+        // The eyes are somewhere else (on the button that started the run) and perfectly still.
+        let mut s = Session::new(Config::default());
+        s.start(Calibration::IDENTITY);
+        let mut t = 0.0;
+        while t < 1.4 {
+            let v = s.step(DT, Some([30.0, -20.0]));
+            assert_eq!(v.phase, Phase::Ready);
+            assert!(v.target.is_none() && v.taken.is_none());
+            t += DT;
+        }
+        // and silence through the lead-in does not fail the run
+        let mut s = Session::new(Config::default());
+        s.start(Calibration::IDENTITY);
+        for _ in 0..(90 * 2) {
+            s.step(DT, None);
+        }
+        assert!(s.running());
     }
     #[test]
     fn silence_is_no_gaze() {
         let mut s = Session::new(Config::default());
         s.start(Calibration::IDENTITY);
         let mut last = s.step(DT, None);
-        for _ in 0..(90 * 5) {
+        for _ in 0..(90 * 7) {
             last = s.step(DT, None);
         }
         assert_eq!(last.phase, Phase::Failed(Failure::NoGaze));
@@ -454,7 +505,7 @@ mod tests {
         s.start(Calibration::IDENTITY);
         let mut last = s.step(0.0, None);
         let mut a = 0.0f32;
-        for _ in 0..(90 * 12) {
+        for _ in 0..(90 * 14) {
             a += 0.35; // degrees of travel every tick: never at rest
             last = s.step(DT, Some([a.sin() * 10.0, a.cos() * 10.0]));
         }
@@ -481,6 +532,7 @@ mod tests {
         let mut s = Session::new(Config::default());
         s.start(Calibration::IDENTITY);
         s.step(DT, Some([0.0, 0.0]));
+        assert_eq!(s.phase(), Phase::Ready);
         s.cancel();
         assert_eq!(s.phase(), Phase::Failed(Failure::Cancelled));
         s.reset();

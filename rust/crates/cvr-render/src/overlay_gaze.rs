@@ -3,7 +3,9 @@
 //!   the calibration run's target (cvr-gaze calibrate.rs, driven by cvr-xr eye_gaze.rs): a light fixed to the HEAD at
 //!     the target's angles, two metres out -- yellow while the eye travels to it, green while it is read. Nothing
 //!     shrinks or travels (the prototype's rule): the only signal is the colour. Under it the step's line, and after
-//!     the run its outcome for a few seconds;
+//!     the run its outcome for a few seconds. The run steps only while this draws it (eye_gaze::calibration_drawn):
+//!     the overlay's debug drawing is skipped while the settings window is open, and a run must not read eyes that
+//!     have no light to look at;
 //!   the gaze marker (the `marker` setting): a ring where the port thinks the eyes look and a small dot on the
 //!     tracker's raw reading, ten metres out -- what a wearer needs to judge the calibration, and a reader of a
 //!     recording to see what the scanner's target followed.
@@ -19,7 +21,7 @@ const TARGET_RADIUS_M: f32 = 0.012;
 const MARKER_DISTANCE_M: f32 = 10.0;
 const MARKER_RADIUS_M: f32 = 0.13;
 const RAW_COLOR: u32 = 0xC0_A0_A0_A0;
-/// A finished run's outcome stays up this long, then the run is put away.
+/// A finished run's outcome stays up this long (the settings and the setup's page keep it after that).
 const OUTCOME_MS: u64 = 6000;
 /// When a finished run was first drawn (0: none showing).
 static OUTCOME_SINCE: AtomicU64 = AtomicU64::new(0);
@@ -36,6 +38,7 @@ fn head_dir(yaw_pitch: [f32; 2], distance: f32) -> [f32; 3] {
 /// The run's line under the gaze, and its colour.
 fn run_text(v: &CalibrationView) -> Option<(String, u32)> {
     match v.phase {
+        1 if !v.has_target => Some(("Eye tracking calibration: keep your head still and look at each light until it turns green".to_string(), ARROW_COLOR)),
         1 | 2 => Some((format!("Eye tracking calibration: look at the light and keep your head still  ({}/{})", (v.index + 1).min(v.count), v.count), ARROW_COLOR)),
         3 => Some((format!("Eye tracking calibrated: {:.1} degrees off on the check targets (before: {:.1})", v.check_deg, v.previous_check_deg), NEON_GREEN)),
         4 => Some((
@@ -43,6 +46,7 @@ fn run_text(v: &CalibrationView) -> Option<(String, u32)> {
                 1 => "No eye tracking arrived. In SteamVR: Settings > Steam Link, share eye tracking with applications; close the dashboard.".to_string(),
                 2 => "Calibration stopped: the eyes did not settle on the light. Try again, looking straight at each one.".to_string(),
                 3 => format!("Calibration not kept: {:.1} degrees off on the check targets (the one in use: {:.1}).", v.check_deg, v.previous_check_deg),
+                eye_gaze::FAILURE_NOT_SHOWN => "Calibration stopped: its lights could not be shown.".to_string(),
                 _ => "Eye tracking calibration cancelled.".to_string(),
             },
             REFUSAL_COLOR,
@@ -54,26 +58,35 @@ fn run_text(v: &CalibrationView) -> Option<(String, u32)> {
 /// The eye tracking's helpers, drawn each frame with the other world-space debug drawing (imgui_overlay.rs).
 pub extern "C" fn cvr_overlay_gaze() {
     let run = eye_gaze::calibration_view();
-    // A finished run shows its outcome for a while, then goes back to idle.
+    // A finished run's outcome shows for a while; the run itself stays as it ended for the settings and the setup.
+    let mut outcome = false;
     if matches!(run.phase, 3 | 4) {
         let now = now_ms();
         let since = OUTCOME_SINCE.load(Relaxed);
+        // u64::MAX: this outcome has had its time.
         if since == 0 {
             OUTCOME_SINCE.store(now.max(1), Relaxed);
-        } else if now.wrapping_sub(since) >= OUTCOME_MS {
-            OUTCOME_SINCE.store(0, Relaxed);
-            eye_gaze::calibration_dismiss();
-            return;
+            outcome = true;
+        } else if since != u64::MAX {
+            outcome = now.wrapping_sub(since) < OUTCOME_MS;
+            if !outcome {
+                OUTCOME_SINCE.store(u64::MAX, Relaxed);
+            }
         }
     } else {
         OUTCOME_SINCE.store(0, Relaxed);
     }
-    let marker = if eye_gaze::marker() && !matches!(run.phase, 1 | 2) { eye_gaze::marker_dirs() } else { None };
-    if run.phase == 0 && marker.is_none() {
+    let running = matches!(run.phase, 1 | 2);
+    let marker = if eye_gaze::marker() && !running { eye_gaze::marker_dirs() } else { None };
+    if !running && !outcome && marker.is_none() {
         return;
     }
     let Some(p) = painter() else { return };
-    let text = run_text(&run).and_then(|(t, c)| CString::new(t).ok().map(|t| (t, c)));
+    if running {
+        // The lights are on the frame: the run may step.
+        eye_gaze::calibration_drawn();
+    }
+    let text = if running || outcome { run_text(&run).and_then(|(t, c)| CString::new(t).ok().map(|t| (t, c))) } else { None };
     for eye in 0..p.eyes() {
         p.clip(eye);
         if run.has_target {

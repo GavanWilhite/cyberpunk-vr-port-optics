@@ -77,7 +77,8 @@ impl Selector {
     /// point the ray is turned onto, or None for the head's own ray.
     pub fn step(&mut self, origin: &V3, gaze: Option<V3>, now_ms: u64, freeze: bool) -> Option<V3> {
         let c = self.config;
-        (self.event, self.frozen) = (Event::None, false);
+        // Frozen is the freeze with a point to hold, with or without a gaze on this tick.
+        (self.event, self.frozen) = (Event::None, freeze && self.point.is_some());
         let Some(g) = gaze.and_then(normalize) else {
             self.candidate = None;
             if self.point.is_some() && now_ms.saturating_sub(self.last_gaze_ms) > c.lost_ms {
@@ -88,8 +89,7 @@ impl Selector {
         };
         self.last_gaze_ms = now_ms;
         let at = |d: &V3| [origin[0] + d[0] * c.distance_m, origin[1] + d[1] * c.distance_m, origin[2] + d[2] * c.distance_m];
-        if freeze && self.point.is_some() {
-            self.frozen = true;
+        if self.frozen {
             self.candidate = None;
             return self.point;
         }

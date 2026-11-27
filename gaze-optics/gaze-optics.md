@@ -9,7 +9,7 @@ Scope: **scanner mode only; glance to select which target to quickhack; zoom for
 
 | Piece | Where | State |
 |---|---|---|
-| Gaze logic with no game in it: calibration fit, the calibration run, settings text, blink hold, glance-to-select, the zoom's dwell machine | `rust/crates/cvr-gaze` (no dependencies) | 49 unit tests pass (`cargo test -p cvr-gaze`) |
+| Gaze logic with no game in it: calibration fit, the calibration run, settings text, blink hold, glance-to-select, the zoom's dwell machine | `rust/crates/cvr-gaze` (no dependencies) | 50 unit tests pass (`cargo test -p cvr-gaze`) |
 | Eye gaze from OpenXR (`XR_EXT_eye_gaze_interaction`), its settings file, status, log and trace, the calibration run's driver | `rust/crates/cvr-xr/src/eye_gaze.rs` + 5 call sites | builds; **never run** |
 | The scanner's target follows the eyes | `cvr-rig/src/vrik/story_attention.rs`, `xinput.rs` | builds; **never run** |
 | Settings section (F10 overlay and VR menu, CONTROLS > EYE TRACKING) | `cvr-render/src/overlay_panels.rs` | builds; **never run** |
@@ -68,12 +68,17 @@ The new fit is kept only if it beats the calibration in use on the check targets
 A blink pauses a light; it does not fail the run. The run reads the tracker's RAW output, so it measures the
 tracker whatever calibration is in force.
 
+The run starts with a second and a half of nothing (time to look up from the button), and it **steps only while
+its lights are actually drawn**: the overlay's drawing is skipped while the F10 settings window is open, so the
+run waits for the window to close, and gives up after 20 s (`its lights could not be shown`) rather than read eyes
+that have nothing to look at. The same guard covers any place where the lights cannot be drawn at all.
+
 Started from two places:
 - **First-launch setup** (the lobby's holo), after the height, on a headset whose runtime gives eye tracking.
   If the extension is there but nothing arrives, the page says to share eye tracking in SteamVR
   (Settings > Steam Link) and close the dashboard. The exact label of that SteamVR switch is unconfirmed.
 - **CONTROLS > EYE TRACKING > Calibrate eye tracking**, any time. The VR menu closes itself for the run; the F10
-  overlay does not, so close it or it covers the lights.
+  window says to close it and the run waits until you do.
 
 ## Status
 
@@ -96,7 +101,7 @@ scanner's target).
 
 - **Always:** the settings read; the runtime's eye-related extensions; `supportsEyeGazeInteraction`; the action,
   binding suggestion and space with their result codes; the first sample and how long it took; a "what to check"
-  line after 5 s of silence; every calibration run with each target's raw reading and the fits' errors; every
+  line after 8 s of silence; every calibration run with each target's raw reading and the fits' errors; every
   settings change.
 - **`log=1`:** every change of the action's active state, of the location flags, of the result codes, of the bound
   interaction profile and of the source (eye / hold / none); a line a second with the rates and the last raw and
@@ -104,7 +109,7 @@ scanner's target).
   with what the look-at hook did (turned / no point / not the player's ray / refused).
 - **`log=2`:** all of that plus `log\gaze_trace.jsonl`: one JSON object a line with `t` (ms) and `ev`
   (`start`, `sample`, `state`, `cal`, `select`, `turn`, `settings`, `cap`). Every sample is a line, so it stops
-  at 48 MB. The schema is at the top of `cvr-xr/src/eye_gaze.rs`.
+  at 48 MB. The file is started fresh once per run of the game and added to after that. The schema is at the top of `cvr-xr/src/eye_gaze.rs`.
 
 The **marker** is the fastest check in the headset: a cyan ring on the corrected gaze (yellow while held through a
 blink) and a grey dot on the raw reading. If the ring sits on what you look at, calibration is good.
@@ -113,7 +118,7 @@ blink) and a grey dot on the raw reading. If the ring sits on what you look at, 
 
 1. Set `log=1` (settings, or `gaze.ini`). Start. In the log look for `[eye-gaze]`: the extension available,
    `supportsEyeGazeInteraction = true`, `suggest bindings ... -> SUCCESS`, `gaze space created`, then
-   `THE EYES ARE TRACKED`. A `NO SAMPLE after 5 s` line means the runtime is not passing the eyes on.
+   `THE EYES ARE TRACKED`. A `NO SAMPLE after 8 s` line means the runtime is not passing the eyes on.
    The prototype found gaze only arrives once the SteamVR dashboard is dismissed.
 2. Turn the marker on and look around: the ring should follow the eyes, right and up positive.
 3. Calibrate; read the two error numbers. Under about 1 degree on the check targets is good.

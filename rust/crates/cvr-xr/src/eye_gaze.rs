@@ -58,8 +58,8 @@ const TRACE_FILE: &str = "gaze_trace.jsonl";
 const TRACE_LIMIT_BYTES: u64 = 48 * 1024 * 1024;
 /// A published gaze older than this is no gaze (the XR thread stopped, the session went).
 const STALE_MS: u64 = 250;
-/// The extension is on and the action bound, and still nothing: say what to check, once.
-const SILENCE_HINT_MS: u64 = 5000;
+/// The extension is on, the action bound, the cycles running this long, and still nothing: say what to check, once.
+const SILENCE_HINT_MS: u64 = 8000;
 /// Without a live sample this long, the quiet log says the eyes are gone.
 const GONE_MS: u64 = 3000;
 
@@ -162,12 +162,16 @@ struct State {
     eyes_path: xr::Path,
     tracker: Tracker,
     run: calibrate::Session,
+    /// Since when the run has waited for its lights to be drawn (0: they are).
+    hidden_since_ms: u64,
     last_time_ns: i64,
     // ---- the log's memory
     probe: Probe,
     profile: xr::Path,
     profile_checked_ms: u64,
     session_ms: u64,
+    /// The first located cycle of the session (0: none yet): what the silence is timed from.
+    first_cycle_ms: u64,
     first_sample: bool,
     hinted: bool,
     gone_logged: bool,
@@ -193,6 +197,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     run: calibrate::Session::new(calibrate::Config {
         fit_targets: &calibrate::FIT_TARGETS,
         check_targets: &calibrate::CHECK_TARGETS,
+        ready_s: 1.5,
         settle_s: 0.45,
         steady_s: 0.25,
         steady_deg: 1.0,
@@ -201,11 +206,13 @@ static STATE: Mutex<State> = Mutex::new(State {
         no_gaze_timeout_s: 4.0,
         good_deg: 1.5,
     }),
+    hidden_since_ms: 0,
     last_time_ns: 0,
     probe: Probe { state_result: 0, locate_result: 0, active: false, flags: 0 },
     profile: xr::Path::NULL,
     profile_checked_ms: 0,
     session_ms: 0,
+    first_cycle_ms: 0,
     first_sample: false,
     hinted: false,
     gone_logged: false,
@@ -241,10 +248,14 @@ fn published() -> std::sync::MutexGuard<'static, Published> {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CalibrationView {
-    /// 0 idle, 1 a target shows and the eye is not at rest on it yet, 2 the eye rests and is read, 3 done, 4 failed.
+    /// 0 idle, 1 running and the eye not at rest on a target (or none shows yet), 2 the eye rests and is read, 3 done,
+    /// 4 failed.
     pub phase: i32,
-    /// With phase 4: 1 no gaze arrived, 2 the eyes never rested, 3 no usable fit (the old one is kept), 4 cancelled.
+    /// With phase 4: 1 no gaze arrived, 2 the eyes never rested, 3 no usable fit (the old one is kept), 4 cancelled,
+    /// 5 the lights could not be shown (FAILURE_NOT_SHOWN).
     pub failure: i32,
+    /// Running, and waiting for the lights to be drawn (a window covers them, or nothing draws here).
+    pub hidden: bool,
     pub has_target: bool,
     /// The target, (yaw, pitch) degrees in the head's frame (right and up positive).
     pub target: [f32; 2],
@@ -258,7 +269,18 @@ pub struct CalibrationView {
 }
 impl CalibrationView {
     pub const IDLE: CalibrationView =
-        CalibrationView { phase: 0, failure: 0, has_target: false, target: [0.0; 2], index: 0, count: 0, progress: 0.0, fit_deg: 0.0, check_deg: 0.0, previous_check_deg: 0.0 };
+        CalibrationView { phase: 0, failure: 0, hidden: false, has_target: false, target: [0.0; 2], index: 0, count: 0, progress: 0.0, fit_deg: 0.0, check_deg: 0.0, previous_check_deg: 0.0 };
+}
+/// The lights could not be shown for HIDDEN_LIMIT_MS: the run ends, the calibration in force kept.
+pub const FAILURE_NOT_SHOWN: i32 = 5;
+const HIDDEN_LIMIT_MS: u64 = 20_000;
+/// A run steps only while its lights were drawn within this (the overlay's frames).
+const DRAWN_FRESH_MS: u64 = 250;
+/// When the overlay last drew the run (the tick count).
+static DRAWN_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// The overlay drew the run's frame (cvr-render overlay_gaze.rs): the run may go on.
+pub fn calibration_drawn() {
+    DRAWN_MS.store(now_ms(), Relaxed);
 }
 static CAL_VIEW: Mutex<CalibrationView> = Mutex::new(CalibrationView::IDLE);
 fn cal_view() -> std::sync::MutexGuard<'static, CalibrationView> {
@@ -267,7 +289,7 @@ fn cal_view() -> std::sync::MutexGuard<'static, CalibrationView> {
 fn view_of(v: &calibrate::View, run: &calibrate::Session) -> CalibrationView {
     let (phase, failure) = match v.phase {
         Phase::Idle => (0, 0),
-        Phase::Settling => (1, 0),
+        Phase::Ready | Phase::Settling => (1, 0),
         Phase::Sampling => (2, 0),
         Phase::Done => (3, 0),
         Phase::Failed(f) => (
@@ -284,6 +306,7 @@ fn view_of(v: &calibrate::View, run: &calibrate::Session) -> CalibrationView {
     CalibrationView {
         phase,
         failure,
+        hidden: false,
         has_target: v.target.is_some(),
         target: v.target.unwrap_or([0.0; 2]),
         index: v.index as i32,
@@ -337,6 +360,7 @@ fn flags_text(bits: u64) -> String {
 struct Trace {
     file: Option<std::io::BufWriter<std::fs::File>>,
     bytes: u64,
+    /// No more is written this run: the size limit was reached, or the file could not be made.
     capped: bool,
     flushed_ms: u64,
 }
@@ -394,13 +418,13 @@ fn trace(fields: &str) {
         log!("[eye-gaze] trace: the file reached {} MB and stops\n", TRACE_LIMIT_BYTES / (1024 * 1024));
     }
 }
-fn trace_close() {
+/// What is buffered goes to the file. The file stays open for the whole run of the game (made once, so a session
+/// that restarts or a level switched off and on again adds to the trace instead of starting it over).
+fn trace_flush() {
     let mut t = TRACE.lock().unwrap_or_else(|p| p.into_inner());
     if let Some(f) = t.file.as_mut() {
         let _ = f.flush();
     }
-    t.file = None;
-    t.capped = false;
 }
 /// A text as a JSON string's inside.
 fn json_escape(s: &str) -> String {
@@ -439,13 +463,14 @@ fn path() -> std::path::PathBuf {
 /// The settings into the atomics and the tracker.
 fn apply(s: &mut State) {
     let v = s.settings;
-    SCANNER_ON.store(v.enabled && v.scanner_target, Relaxed);
+    // `enabled` is the next start's; whether there is a gaze now is the session's (no space, no gaze).
+    SCANNER_ON.store(v.scanner_target, Relaxed);
     SELECT_FOLLOW.store(v.select_follow, Relaxed);
     SELECT_DWELL_MS.store(v.select_dwell_ms, Relaxed);
     MARKER.store(v.marker, Relaxed);
     let was = LOG_LEVEL.swap(v.log as i32, Relaxed);
     if was >= LogLevel::Trace as i32 && v.log < LogLevel::Trace {
-        trace_close();
+        trace_flush();
     }
     s.tracker.calibration = v.active_calibration();
     s.tracker.hold_ms = u64::from(v.blink_hold_ms);
@@ -497,17 +522,35 @@ pub fn settings() -> Settings {
 }
 /// The settings changed: put in force, written, the change logged. (`enabled` takes effect at the next start.)
 pub fn set_settings(new: Settings) {
-    let mut s = state();
-    let changes = new.changes_from(&s.settings);
-    if changes.is_empty() {
-        return;
-    }
-    s.settings = new;
-    apply(&mut s);
+    let changes = {
+        let mut s = state();
+        let changes = new.changes_from(&s.settings);
+        if changes.is_empty() {
+            return;
+        }
+        s.settings = new;
+        apply(&mut s);
+        changes
+    };
+    // The file and the log outside the lock: the XR thread takes it every cycle.
     save(&new);
     let text = changes.join("; ");
     log!("[eye-gaze] settings: {text}\n");
     trace(&format!("\"ev\":\"settings\",\"changes\":\"{}\"", json_escape(&text)));
+}
+/// The settings' window's edit: what differs between `before` (what it read this frame) and `after` (what it holds
+/// now) put onto the settings as they are -- so a calibration that finished in between keeps its fit.
+pub fn edit_settings(before: &Settings, after: &Settings) {
+    let mut v = settings();
+    macro_rules! take {
+        ($($field:ident),*) => {$(
+            if after.$field != before.$field {
+                v.$field = after.$field;
+            }
+        )*};
+    }
+    take!(enabled, scanner_target, select_follow, select_dwell_ms, blink_hold_ms, calibration, own, own_check_deg, log, marker);
+    set_settings(v);
 }
 /// The eye tracking was switched since the extension was chosen: it takes effect at the next start.
 pub fn restart_needed() -> bool {
@@ -565,6 +608,8 @@ fn eye_extensions(list: &[xr::ExtensionProperties]) -> String {
 pub unsafe extern "C" fn cvr_eye_gaze_choose_extension(available: *const xr::ExtensionProperties, count: u32) -> *const c_char {
     let mut s = state();
     s.enabled_at_start = Some(s.settings.enabled);
+    // A new instance: the last one's handles are gone with it.
+    (s.action, s.space, s.session, s.instance, s.eyes_path) = (xr::Action::NULL, xr::Space::NULL, xr::Session::NULL, xr::Instance::NULL, xr::Path::NULL);
     let list = if available.is_null() { &[][..] } else { core::slice::from_raw_parts(available, count as usize) };
     s.available = list.iter().any(|p| CStr::from_ptr(p.extension_name.as_ptr()) == EXTENSION);
     log!(
@@ -593,7 +638,7 @@ pub unsafe extern "C" fn cvr_eye_gaze_choose_extension(available: *const xr::Ext
 #[no_mangle]
 pub unsafe extern "C" fn cvr_eye_gaze_create_actions(instance: u64, action_set: u64) {
     let mut s = state();
-    if !s.settings.enabled || !s.available {
+    if s.enabled_at_start != Some(true) || !s.available {
         return;
     }
     if action_set == 0 {
@@ -676,7 +721,7 @@ unsafe fn log_system_support(instance: xr::Instance, system: u64) {
 pub unsafe extern "C" fn cvr_eye_gaze_on_session_created(instance: u64, system: u64, session: u64) {
     let mut s = state();
     if s.action == xr::Action::NULL {
-        if s.settings.enabled && s.available {
+        if s.enabled_at_start == Some(true) && s.available {
             log!("[eye-gaze] session created without a gaze action (see above): no eye tracking this run\n");
             set_status(Status::Refused);
         }
@@ -708,6 +753,7 @@ pub unsafe extern "C" fn cvr_eye_gaze_on_session_created(instance: u64, system: 
     }
     s.tracker.reset();
     s.session_ms = now_ms();
+    s.first_cycle_ms = 0;
     (s.first_sample, s.hinted, s.gone_logged, s.profile, s.probe) = (false, false, false, xr::Path::NULL, Probe::default());
     let v = s.settings;
     trace(&format!(
@@ -738,7 +784,7 @@ pub unsafe extern "C" fn cvr_eye_gaze_on_session_destroying() {
     if matches!(status(), Status::Tracking | Status::Lost) {
         set_status(Status::Waiting);
     }
-    trace_close();
+    trace_flush();
 }
 
 /// The runtime's sample: the gaze space against VIEW at `time`, as a view-space direction; and what was seen on the
@@ -813,13 +859,40 @@ unsafe fn watch_profile(s: &mut State, now: u64) {
     trace(&format!("\"ev\":\"state\",\"what\":\"profile\",\"to\":\"{}\"", json_escape(&name)));
 }
 
-/// One tick of a calibration run, its events logged; a finished run's fit taken and saved.
-fn run_step(s: &mut State, dt_s: f32, raw: Option<[f32; 3]>) {
+/// One tick of a calibration run, its events logged; a finished run's fit put in force. The settings to write to the
+/// file once the lock is let go, when the run finished.
+fn run_step(s: &mut State, now: u64, dt_s: f32, raw: Option<[f32; 3]>) -> Option<Settings> {
     if !s.run.running() {
-        return;
+        return None;
+    }
+    // The lights are the overlay's: while it does not draw them (a window over them, a place where nothing is
+    // drawn) the run waits, and gives up after a while instead of reading eyes that have nothing to look at.
+    if now.wrapping_sub(DRAWN_MS.load(Relaxed)) > DRAWN_FRESH_MS {
+        if s.hidden_since_ms == 0 {
+            s.hidden_since_ms = now.max(1);
+            log!("[eye-gaze] calibration waiting: its lights are not being drawn (close the settings window)\n");
+        }
+        let mut v = cal_view();
+        v.hidden = true;
+        if now.wrapping_sub(s.hidden_since_ms) >= HIDDEN_LIMIT_MS {
+            s.run.cancel();
+            (v.phase, v.failure, v.has_target, v.hidden) = (4, FAILURE_NOT_SHOWN, false, false);
+            log!("[eye-gaze] calibration FAILED: its lights could not be shown for {} s. The calibration in force is kept.\n", HIDDEN_LIMIT_MS / 1000);
+            trace("\"ev\":\"cal\",\"step\":\"failed\",\"why\":\"NotShown\"");
+        }
+        return None;
+    }
+    if s.hidden_since_ms != 0 {
+        s.hidden_since_ms = 0;
+        log!("[eye-gaze] calibration goes on: its lights are drawn\n");
     }
     let reading = raw.map(|r| cvr_gaze::yaw_pitch_deg(&r));
     let view = s.run.step(dt_s, reading);
+    let mut to_save = None;
+    if let Some(t) = view.taken {
+        log!("[eye-gaze] calibration: target {}/{} read raw yaw {:.2} pitch {:.2} ({} samples within {:.2} deg)\n", t.index + 1, view.count, t.raw[0], t.raw[1], t.samples, t.spread_deg);
+        trace(&format!("\"ev\":\"cal\",\"step\":\"taken\",\"index\":{},\"raw\":[{:.3},{:.3}],\"spread\":{:.3},\"samples\":{}", t.index, t.raw[0], t.raw[1], t.spread_deg, t.samples));
+    }
     match view.event {
         calibrate::Event::None => {}
         calibrate::Event::TargetShown { index } => {
@@ -827,14 +900,10 @@ fn run_step(s: &mut State, dt_s: f32, raw: Option<[f32; 3]>) {
             log!("[eye-gaze] calibration: target {}/{} at yaw {:.1} pitch {:.1}\n", index + 1, view.count, t[0], t[1]);
             trace(&format!("\"ev\":\"cal\",\"step\":\"shown\",\"index\":{index},\"target\":[{:.2},{:.2}]", t[0], t[1]));
         }
-        calibrate::Event::TargetTaken { index, raw, spread_deg, samples } => {
-            log!("[eye-gaze] calibration: target {}/{} read raw yaw {:.2} pitch {:.2} ({samples} samples within {spread_deg:.2} deg)\n", index + 1, view.count, raw[0], raw[1]);
-            trace(&format!("\"ev\":\"cal\",\"step\":\"taken\",\"index\":{index},\"raw\":[{:.3},{:.3}],\"spread\":{spread_deg:.3},\"samples\":{samples}", raw[0], raw[1]));
-        }
         calibrate::Event::Finished(o) => {
             let c = o.calibration;
             log!(
-                "[eye-gaze] calibration DONE: yaw {:.5} {:.5} {:.5}, pitch {:.5} {:.5} {:.5}; error {:.2} deg on its own targets, {:.2} deg on the check targets (the calibration before: {:.2} deg). Saved.\n",
+                "[eye-gaze] calibration DONE: yaw {:.5} {:.5} {:.5}, pitch {:.5} {:.5} {:.5}; error {:.2} deg on its own targets, {:.2} deg on the check targets (the calibration before: {:.2} deg). Kept.\n",
                 c.yaw[0],
                 c.yaw[1],
                 c.yaw[2],
@@ -853,27 +922,28 @@ fn run_step(s: &mut State, dt_s: f32, raw: Option<[f32; 3]>) {
             (v.calibration, v.own, v.own_check_deg) = (CalibrationChoice::Own, c, o.check_residual_deg);
             s.settings = v;
             apply(s);
-            save(&v);
+            to_save = Some(v);
         }
         calibrate::Event::Failed(why) => {
             let detail = s.run.outcome().map_or(String::new(), |o| {
                 format!(" (the new fit: {:.2} deg on the check targets, the one in force: {:.2} deg)", o.check_residual_deg, o.previous_check_residual_deg)
             });
             log!(
-                "[eye-gaze] calibration FAILED at target {}/{}: {}{detail}. The calibration in force is kept.\n",
-                view.index + 1,
+                "[eye-gaze] calibration FAILED after {} of {} targets: {}{detail}. The calibration in force is kept.\n",
+                view.index.min(view.count),
                 view.count,
                 match why {
                     Failure::NoGaze => "no eye tracking arrived",
-                    Failure::Unsteady => "the eyes never rested on the target",
+                    Failure::Unsteady => "the eyes never rested on the next target",
                     Failure::BadFit => "the readings make no usable fit, or a worse one",
                     Failure::Cancelled => "cancelled",
                 }
             );
-            trace(&format!("\"ev\":\"cal\",\"step\":\"failed\",\"why\":\"{why:?}\",\"index\":{}", view.index));
+            trace(&format!("\"ev\":\"cal\",\"step\":\"failed\",\"why\":\"{why:?}\",\"taken\":{}", view.index));
         }
     }
     *cal_view() = view_of(&view, &s.run);
+    to_save
 }
 
 /// Locate (each XR cycle, the XR thread): the sample taken (or the test override's), calibrated, held, published; a
@@ -883,7 +953,8 @@ fn run_step(s: &mut State, dt_s: f32, raw: Option<[f32; 3]>) {
 pub unsafe extern "C" fn cvr_eye_gaze_locate(view: u64, time: i64) {
     let mut s = state();
     let test = CyberpunkVR_TestEyeGazeEnable.load(Relaxed);
-    if !s.settings.enabled || (test == 0 && s.space == xr::Space::NULL) {
+    // The session's gaze, whatever the setting says now (that is the next start's): no space, nothing to read.
+    if test == 0 && s.space == xr::Space::NULL {
         return;
     }
     let (raw, probe) = match test {
@@ -892,11 +963,14 @@ pub unsafe extern "C" fn cvr_eye_gaze_locate(view: u64, time: i64) {
         _ => runtime_sample(&s, xr::Space::from_raw(view), xr::Time::from_nanos(time)),
     };
     let now = now_ms();
+    if s.first_cycle_ms == 0 {
+        s.first_cycle_ms = now.max(1);
+    }
     let dt_s = if s.last_time_ns != 0 && time > s.last_time_ns { ((time - s.last_time_ns) as f64 / 1e9) as f32 } else { 0.0 };
     s.last_time_ns = time;
     let gaze = s.tracker.feed(raw, now);
     *published() = Published { gaze, raw, at_ms: now };
-    run_step(&mut s, dt_s, raw);
+    let to_save = run_step(&mut s, now, dt_s, raw);
 
     // ---- the status and the log
     s.cycles += 1;
@@ -930,8 +1004,8 @@ pub unsafe extern "C" fn cvr_eye_gaze_locate(view: u64, time: i64) {
     if raw.is_some() && !s.first_sample {
         s.first_sample = true;
         log!(
-            "[eye-gaze] THE EYES ARE TRACKED: first sample {} ms after the session, raw yaw {:.2} pitch {:.2} -> {:.2} {:.2}{}\n",
-            now.wrapping_sub(s.session_ms),
+            "[eye-gaze] THE EYES ARE TRACKED: first sample {} ms after the first cycle, raw yaw {:.2} pitch {:.2} -> {:.2} {:.2}{}\n",
+            now.wrapping_sub(s.first_cycle_ms),
             s.last_raw[0],
             s.last_raw[1],
             cal[0],
@@ -945,7 +1019,7 @@ pub unsafe extern "C" fn cvr_eye_gaze_locate(view: u64, time: i64) {
         } else if !matches!(status(), Status::Unsupported | Status::Refused) {
             set_status(Status::Waiting);
         }
-        if !s.first_sample && !s.hinted && now.wrapping_sub(s.session_ms) >= SILENCE_HINT_MS {
+        if !s.first_sample && !s.hinted && now.wrapping_sub(s.first_cycle_ms) >= SILENCE_HINT_MS {
             s.hinted = true;
             log!(
                 "[eye-gaze] NO SAMPLE after {} s (action active: {}, xrGetActionStatePose {}, xrLocateSpace {}, flags {}). To check: \
@@ -1007,6 +1081,12 @@ pub unsafe extern "C" fn cvr_eye_gaze_locate(view: u64, time: i64) {
         s.last_report_ms = now;
         (s.cycles, s.live, s.held) = (0, 0, 0);
     }
+    drop(s);
+    // The file outside the lock (the settings' window reads under it every frame).
+    if let Some(v) = to_save {
+        save(&v);
+        log!("[eye-gaze] the calibration is saved to {}\n", path().display());
+    }
 }
 
 // ---- the calibration run's controls
@@ -1016,13 +1096,15 @@ pub unsafe extern "C" fn cvr_eye_gaze_locate(view: u64, time: i64) {
 pub fn calibration_start() -> bool {
     let mut s = state();
     let test = CyberpunkVR_TestEyeGazeEnable.load(Relaxed) != 0;
-    if !s.settings.enabled || (!test && s.space == xr::Space::NULL) {
+    if !test && s.space == xr::Space::NULL {
         log!("[eye-gaze] calibration not started: no eye tracking (status {:?})\n", status());
         return false;
     }
     let previous = s.settings.active_calibration();
     s.run.start(previous);
-    s.last_time_ns = 0;
+    (s.last_time_ns, s.hidden_since_ms) = (0, 0);
+    // A moment for the first frame to be drawn before the run counts as hidden.
+    DRAWN_MS.store(now_ms(), Relaxed);
     *cal_view() = CalibrationView { phase: 1, count: (calibrate::FIT_TARGETS.len() + calibrate::CHECK_TARGETS.len()) as i32, ..CalibrationView::IDLE };
     log!(
         "[eye-gaze] calibration START: {} fit targets, {} check targets; status {:?}; the calibration in force: {:?}\n",
@@ -1040,7 +1122,7 @@ pub fn calibration_cancel() {
     if s.run.running() {
         s.run.cancel();
         let mut v = cal_view();
-        (v.phase, v.failure, v.has_target) = (4, 4, false);
+        (v.phase, v.failure, v.has_target, v.hidden) = (4, 4, false, false);
         log!("[eye-gaze] calibration cancelled\n");
         trace("\"ev\":\"cal\",\"step\":\"failed\",\"why\":\"Cancelled\"");
     }
