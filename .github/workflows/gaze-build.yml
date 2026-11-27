@@ -1,9 +1,23 @@
 # Builds the plugin on a GitHub Windows runner, so no compiler or SDK has to be installed on a gaming PC.
-# UNTESTED as written (made in a Linux sandbox that cannot run it). Run it from the Actions tab of a fork:
-# the artifact is the DLL pair to drop over a COPY of the game folder that already has the 0.2.5.9 release in it.
+# UNTESTED as written (made in a Linux sandbox that cannot run it). Runs on every push to gaze-optics that touches
+# the code or this file (not the notes): the artifact is the DLL pair to drop over a COPY of the game folder that
+# already has the 0.2.5.9 release in it.
 name: gaze-build
 on:
   workflow_dispatch:
+  push:
+    branches: [gaze-optics]
+    paths:
+      - 'rust/**'
+      - 'src/**'
+      - 'include/**'
+      - 'cmake/**'
+      - 'externals/**'
+      - 'CMakeLists.txt'
+      - '.github/workflows/gaze-build.yml'
+concurrency:
+  group: gaze-build-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   build:
     runs-on: windows-latest
