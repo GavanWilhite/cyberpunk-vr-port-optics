@@ -1,0 +1,55 @@
+# The plugin built from a clean checkout, the way a release is (cargo xtask build: the pinned RED4ext SDK made
+# inside the build tree, CMake for what stays C++, cargo for the Rust, then the loader). No game and no headset
+# are involved: this answers "does the tree compile and link", nothing about behaviour.
+name: build
+
+on:
+  push:
+    branches: [main, "claude/**"]
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  plugin:
+    # Visual Studio 2026: the generator xtask names (rust/crates/xtask/src/release.rs GENERATOR).
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 180
+    env:
+      BUILD_DIR: build\ci
+    steps:
+      # The fetched SDKs (FidelityFX, LuaJIT, OpenXR) nest deeper than MAX_PATH under the runner's workspace.
+      - name: Long paths for git
+        run: git config --global core.longpaths true
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+
+      - name: Toolchain versions
+        working-directory: rust
+        run: |
+          cmake --version
+          rustup show
+          cargo --version
+
+      - name: Build the plugin and the loader
+        working-directory: rust
+        run: cargo xtask build --build-dir $env:BUILD_DIR
+
+      - name: Upload the plugin
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cyberpunkvrport-${{ github.sha }}
+          path: |
+            ${{ env.BUILD_DIR }}\bin\red4ext\plugins\cyberpunkvrport\Release
+            !**\*.ilk
+            !**\*.exp
+          if-no-files-found: error
+          retention-days: 14
