@@ -30,7 +30,20 @@
 "bindSame": "Same as right-handed",
 "bindWalk": "Left stick: walk",
 "bindTurn": "Left stick: turn",
-"bindNote": "The left trigger fires the weapon. With the left stick options the buttons are mirrored."
+"bindNote": "The left trigger fires the weapon. With the left stick options the buttons are mirrored.",
+"gazeTitle": "Eye tracking",
+"gazeSub": "Calibration",
+"gaze1": "Your headset has eye tracking: with the scanner up, what you look at is what gets scanned.",
+"gaze2": "Nine lights appear one after another. Keep your head still and look at each until it turns green.",
+"gazeStart": "Calibrate",
+"gazeRun": "Look at the light",
+"gazeDone": "Calibrated. Off by (degrees):",
+"gazeContinue": "Continue",
+"gazeAgain": "Try again",
+"gazeWaiting": "No eye tracking is arriving. In SteamVR open Settings > Steam Link and share eye tracking with applications, then close the SteamVR dashboard.",
+"gazeNoGaze": "No eye tracking arrived during the run.",
+"gazeUnsteady": "The eyes did not settle on a light. Look straight at each one.",
+"gazeBadFit": "The run was not better than the calibration in use, which is kept."
 },
 "ru-ru": {
 "title": "Настройка",

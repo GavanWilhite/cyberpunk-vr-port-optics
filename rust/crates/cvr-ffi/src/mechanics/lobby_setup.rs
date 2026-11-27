@@ -1,6 +1,7 @@
 //! modules/setup.lua: the first launch's setup on the holo before the main menu -- the weapon hand, the left hand's
 //! bindings, the full body or the hands only, the T-pose calibration (a countdown, then the plugin samples the arms:
-//! VRCalibrationStart / State / Progress) or the height by hand, confirmed into the plugin (VRSetPlayerHeight). The
+//! VRCalibrationStart / State / Progress) or the height by hand, confirmed into the plugin (VRSetPlayerHeight), and on
+//! a headset with eye tracking its calibration (cvr-xr eye_gaze.rs), with what to switch on when nothing arrives. The
 //! texts in the game's language (lobby_setup_texts.json, made from the Lua table by the scratch generator).
 use super::lobby::Lobby;
 use super::lobby_holo::{self as holo, Card, Page, PageRef, Row};
@@ -15,13 +16,13 @@ const SAMPLE_SECONDS: f64 = 4.0;
 const ART: &str = "vrport\\ui\\vr_lobby_setup.inkatlas";
 
 static TEXTS: OnceLock<J> = OnceLock::new();
-fn texts() -> &'static J {
+/// A text in the game's language; in English where that language does not have it (a page added since the table was
+/// translated), so a row is never blank.
+fn tx(k: &str) -> String {
     let all = TEXTS.get_or_init(|| serde_json::from_str(include_str!("lobby_setup_texts.json")).unwrap_or(J::Null));
     let lang = super::lobby_ink::language();
-    all.get(&lang).or_else(|| all.get("en-us")).unwrap_or(&J::Null)
-}
-fn tx(k: &str) -> String {
-    texts().get(k).and_then(J::as_str).unwrap_or("").to_string()
+    let of = |lang: &str| all.get(lang).and_then(|t| t.get(k)).and_then(J::as_str);
+    of(&lang).or_else(|| of("en-us")).unwrap_or("").to_string()
 }
 pub(super) struct Setup {
     phase: &'static str,
@@ -67,12 +68,85 @@ fn height_page() -> PageRef {
             Row { value: Some(height_text(l.setup.height)), left: Some(Rc::new(move |l, _| step(l, -0.01))), right: Some(Rc::new(move |l, _| step(l, 0.01))), ..Row::new("height", &tx("heightRow")) },
             Row::new("confirm", &tx("confirm")).go(|l, _| {
                 native::<bool>("VRSetPlayerHeight", &[Value::Float(l.setup.height as f32)]);
-                if let Some(f) = l.setup.finish.clone() {
-                    f(l);
+                // A headset with eye tracking: its calibration before the menu.
+                if gaze_offered() {
+                    l.setup.phase = "gaze";
+                    holo::push(l, gaze_page());
+                } else {
+                    finish(l);
                 }
             }),
         ]
     }))
+}
+fn finish(l: &mut Lobby) {
+    l.setup.phase = "idle";
+    if let Some(f) = l.setup.finish.clone() {
+        f(l);
+    }
+}
+/// The runtime gave the port eye tracking (whether or not a sample has arrived yet).
+fn gaze_offered() -> bool {
+    use cvr_xr::eye_gaze::Status;
+    matches!(cvr_xr::eye_gaze::status(), Status::Waiting | Status::Tracking | Status::Lost)
+}
+/// What the eye tracking's page shows, as one word: the page is drawn again when it changes.
+fn gaze_shown() -> String {
+    let v = cvr_xr::eye_gaze::calibration_view();
+    format!("gaze{}:{}:{}:{}", cvr_xr::eye_gaze::cvr_eye_gaze_status(), v.phase, v.failure, v.index)
+}
+/// The eye tracking's calibration (cvr-xr eye_gaze.rs runs it, cvr-render overlay_gaze.rs draws its lights): offered
+/// after the height on a headset whose runtime gives eye tracking; skipping keeps the measured default.
+fn gaze_page() -> PageRef {
+    let mut p = page("gazeTitle", "gazeSub", "SETUP//EYES", |_l| {
+        use cvr_xr::eye_gaze::{self as gaze, Status};
+        let run = gaze::calibration_view();
+        let mut rows = vec![Row { text: true, ..Row::new("g1", &tx("gaze1")) }, Row { text: true, ..Row::new("g2", &tx("gaze2")) }];
+        let start = |label: &str| {
+            Row::new("start", &tx(label)).go(|l, _| {
+                cvr_xr::eye_gaze::calibration_dismiss();
+                cvr_xr::eye_gaze::calibration_start();
+                holo::refresh(l);
+            })
+        };
+        let skip = |label: &str| {
+            Row::new("skip", &tx(label)).go(|l, _| {
+                cvr_xr::eye_gaze::calibration_cancel();
+                cvr_xr::eye_gaze::calibration_dismiss();
+                finish(l);
+            })
+        };
+        match run.phase {
+            1 | 2 => rows.push(Row { detail: Some(format!("{}/{}", (run.index + 1).min(run.count), run.count)), disabled: true, ..Row::new("state", &tx("gazeRun")) }),
+            3 => {
+                rows.push(Row { detail: Some(format!("{:.1}", run.check_deg)), disabled: true, ..Row::new("done", &tx("gazeDone")) });
+                rows.push(skip("gazeContinue"));
+            }
+            phase => {
+                if phase == 4 && run.failure != 4 {
+                    let why = match run.failure {
+                        1 => "gazeNoGaze",
+                        2 => "gazeUnsteady",
+                        _ => "gazeBadFit",
+                    };
+                    rows.push(Row { text: true, warn: true, ..Row::new("failed", &tx(why)) });
+                }
+                // Set up, and silent: the streaming runtime is not passing the eyes on.
+                if gaze::status() == Status::Waiting || (phase == 4 && run.failure == 1) {
+                    rows.push(Row { text: true, warn: true, ..Row::new("waiting", &tx("gazeWaiting")) });
+                }
+                rows.push(start(if phase == 4 { "gazeAgain" } else { "gazeStart" }));
+                rows.push(skip("skip"));
+            }
+        }
+        rows
+    });
+    p.on_back = Some(Rc::new(|l| {
+        cvr_xr::eye_gaze::calibration_cancel();
+        cvr_xr::eye_gaze::calibration_dismiss();
+        l.setup.phase = "idle";
+    }));
+    Rc::new(p)
 }
 fn calibration_page() -> PageRef {
     let mut p = page("calTitle", "calSub", "SETUP//T-POSE", |l| {
@@ -191,6 +265,7 @@ pub(super) fn update(l: &mut Lobby, dt: f64) {
             }
             format!("{}{}", l.setup.phase, (native::<f32>("VRCalibrationProgress", &[]).map_or(0.0, f64::from) * 20.0).floor() as i64)
         }
+        "gaze" => gaze_shown(),
         p => p.to_string(),
     };
     if l.setup.shown.as_deref() != Some(shown.as_str()) {

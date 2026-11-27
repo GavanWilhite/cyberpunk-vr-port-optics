@@ -2738,3 +2738,7 @@ CyberpunkVR_AuditProbeRead
 CyberpunkVR_AuditProbeResult
 CyberpunkVR_GuardedFaults
 CyberpunkVR_VehicleMinimapWhy
+CyberpunkVR_TestEyeGazeEnable
+CyberpunkVR_TestEyeGazeTanX
+CyberpunkVR_TestEyeGazeTanY
+CyberpunkVR_GazeSelectTurns

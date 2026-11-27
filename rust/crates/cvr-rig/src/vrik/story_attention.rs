@@ -133,7 +133,12 @@ extern "C" {
     /// cvr-xr eye_gaze.rs: the eyes' VIEW-space direction for the scanner's target (false: none, or switched off).
     fn cvr_eye_gaze_scanner_dir(out: *mut f32) -> bool;
     fn cvr_eye_gaze_select_follow() -> bool;
+    fn cvr_eye_gaze_select_dwell_ms() -> u32;
     fn cvr_eye_gaze_scanner_enabled() -> bool;
+    /// 0 quiet, 1 the summary in the log, 2 also the trace file (cvr-xr eye_gaze.rs, which documents the events).
+    fn cvr_eye_gaze_log_level() -> i32;
+    fn cvr_eye_gaze_trace(fields: *const core::ffi::c_char);
+    fn cvr_eye_gaze_source() -> i32;
     /// src/Hooks/StoryAttentionThunk.asm.
     fn CvrStoryAttentionDetour();
 }
@@ -268,6 +273,34 @@ static GAZE_SELECT: Mutex<cvr_gaze::select::Selector> = Mutex::new(cvr_gaze::sel
     lost_ms: 1500,
     distance_m: cvr_gaze::aim::AIM_DISTANCE_M,
 }));
+/// What the look-at hook did with the eyes in the last second, for the log (cvr-xr eye_gaze.rs: `log` 1 and 2).
+struct GazeLog {
+    scanning: bool,
+    frozen: bool,
+    since_ms: u64,
+    /// The hook's calls with the scanner up; of those: the ray turned, no point to turn onto (no gaze, or nothing
+    /// rested on yet), the ray not the player's own, the turn refused (a bad ray or point).
+    calls: u32,
+    turned: u32,
+    no_point: u32,
+    not_player: u32,
+    refused: u32,
+}
+static GAZE_LOG: Mutex<GazeLog> =
+    Mutex::new(GazeLog { scanning: false, frozen: false, since_ms: 0, calls: 0, turned: 0, no_point: 0, not_player: 0, refused: 0 });
+fn gaze_log_level() -> i32 {
+    // SAFETY: cvr-xr's export, an atomic.
+    unsafe { cvr_eye_gaze_log_level() }
+}
+fn gaze_trace(fields: &str) {
+    if gaze_log_level() < 2 {
+        return;
+    }
+    if let Ok(c) = std::ffi::CString::new(fields) {
+        // SAFETY: a C string for the call.
+        unsafe { cvr_eye_gaze_trace(c.as_ptr()) };
+    }
+}
 /// The scanner's stick on the hack list, or its apply button: the selection frozen for `ms` from now.
 pub fn gaze_select_freeze(ms: u64) {
     GAZE_SELECT_FREEZE_UNTIL.fetch_max(now_ms() + ms, Ordering::Relaxed);
@@ -277,10 +310,59 @@ fn gaze_select_reset() {
         s.reset();
     }
 }
+/// The scanner's coming and going with the eyes, and once a second what the hook did.
+fn gaze_log_tick(scanning: bool, outcome: Option<fn(&mut GazeLog)>) {
+    let level = gaze_log_level();
+    if level < 1 && !scanning {
+        return;
+    }
+    let now = now_ms();
+    let mut g = GAZE_LOG.lock().unwrap_or_else(|p| p.into_inner());
+    if scanning != g.scanning {
+        g.scanning = scanning;
+        // SAFETY: cvr-xr's export.
+        let source = unsafe { cvr_eye_gaze_source() };
+        if level >= 1 {
+            cvr_host::log!(
+                "[gaze-select] scanner {}: the target {} (gaze source {})\n",
+                if scanning { "UP" } else { "down" },
+                if scanning { "follows the eyes" } else { "is the head's again" },
+                ["none", "eye", "hold"].get(source as usize).copied().unwrap_or("?")
+            );
+        }
+        gaze_trace(&format!("\"ev\":\"select\",\"step\":\"scanner\",\"up\":{scanning},\"source\":{source}"));
+        (g.since_ms, g.calls, g.turned, g.no_point, g.not_player, g.refused) = (now, 0, 0, 0, 0, 0);
+    }
+    if !scanning {
+        return;
+    }
+    g.calls += 1;
+    if let Some(count) = outcome {
+        count(&mut g);
+    }
+    if now.wrapping_sub(g.since_ms) >= 1000 {
+        if level >= 1 {
+            cvr_host::log!(
+                "[gaze-select] {} look-at updates: {} turned onto the eyes' point, {} without a point, {} not the player's ray, {} refused\n",
+                g.calls,
+                g.turned,
+                g.no_point,
+                g.not_player,
+                g.refused
+            );
+        }
+        gaze_trace(&format!(
+            "\"ev\":\"turn\",\"calls\":{},\"turned\":{},\"no_point\":{},\"not_player\":{},\"refused\":{}",
+            g.calls, g.turned, g.no_point, g.not_player, g.refused
+        ));
+        (g.since_ms, g.calls, g.turned, g.no_point, g.not_player, g.refused) = (now, 0, 0, 0, 0, 0);
+    }
+}
 /// The world point the scanner's ray is held on for the eyes: the ray's own frame taken as the head's (cvr-gaze
 /// aim.rs), the gaze carried into the world through it, the fixation rule applied (cvr-gaze select.rs). None: no gaze,
 /// nothing rested on yet -- the ray stays the head's.
 unsafe fn gaze_select_point(t: &[f32; 8]) -> Option<[f32; 3]> {
+    use cvr_gaze::select::{Event, Mode};
     let mut view = [0.0f32; 3];
     // SAFETY: cvr-xr's export, three floats.
     let gaze = unsafe { cvr_eye_gaze_scanner_dir(view.as_mut_ptr()) }.then_some(view);
@@ -294,12 +376,55 @@ unsafe fn gaze_select_point(t: &[f32; 8]) -> Option<[f32; 3]> {
     let now = now_ms();
     let freeze = now < GAZE_SELECT_FREEZE_UNTIL.load(Ordering::Relaxed);
     let mut s = GAZE_SELECT.lock().unwrap_or_else(|p| p.into_inner());
-    // SAFETY: cvr-xr's export.
-    s.config.mode = if unsafe { cvr_eye_gaze_select_follow() } { cvr_gaze::select::Mode::Follow } else { cvr_gaze::select::Mode::Fixation };
+    // SAFETY: cvr-xr's exports (the settings, live).
+    unsafe {
+        s.config.mode = if cvr_eye_gaze_select_follow() { Mode::Follow } else { Mode::Fixation };
+        s.config.dwell_ms = u64::from(cvr_eye_gaze_select_dwell_ms());
+    }
     if gaze.is_none() && s.point().is_none() {
         return None;
     }
-    s.step(&origin, world, now, freeze)
+    let point = s.step(&origin, world, now, freeze);
+    let (event, frozen) = (s.event, s.frozen);
+    drop(s);
+    let level = gaze_log_level();
+    if level >= 1 {
+        // Where the eyes are in the head's frame, right and up positive: what a reader can compare with the scene.
+        let yp = gaze.map_or([f32::NAN; 2], |g| cvr_gaze::yaw_pitch_deg(&g));
+        let step = match event {
+            Event::None => None,
+            Event::Selected => Some("selected"),
+            Event::Moved => Some("moved"),
+            Event::Lost => Some("lost"),
+        };
+        if let Some(step) = step {
+            let p = point.unwrap_or([f32::NAN; 3]);
+            cvr_host::log!(
+                "[gaze-select] target {step}: eyes at yaw {:.1} pitch {:.1} (head frame), point {:.2} {:.2} {:.2}\n",
+                yp[0],
+                yp[1],
+                p[0],
+                p[1],
+                p[2]
+            );
+            if event == Event::Lost {
+                gaze_trace("\"ev\":\"select\",\"step\":\"lost\"");
+            } else {
+                gaze_trace(&format!(
+                    "\"ev\":\"select\",\"step\":\"{step}\",\"eyes\":[{:.2},{:.2}],\"point\":[{:.3},{:.3},{:.3}]",
+                    yp[0], yp[1], p[0], p[1], p[2]
+                ));
+            }
+        }
+        let mut g = GAZE_LOG.lock().unwrap_or_else(|p| p.into_inner());
+        if frozen != g.frozen {
+            g.frozen = frozen;
+            drop(g);
+            cvr_host::log!("[gaze-select] target {} (the hack list in hand, or X held)\n", if frozen { "FROZEN" } else { "free again" });
+            gaze_trace(&format!("\"ev\":\"select\",\"step\":\"freeze\",\"on\":{frozen}"));
+        }
+    }
+    point
 }
 
 /// The thunk's call: rcx = rbx (the targeting user's state), rdx = the look-at ray [rbp-70h] (Vector4 + Quaternion).
@@ -317,6 +442,7 @@ pub unsafe extern "C" fn CvrStoryAttentionAfter(user: usize, transform: *mut f32
         let scanning = !reaching && cvr_eye_gaze_scanner_enabled() && super::xinput::cvr_input_scanner_vision() == 1;
         if !scanning {
             gaze_select_reset();
+            gaze_log_tick(false, None);
         }
         if sample.mode == NATIVE && !reaching && !scanning {
             return;
@@ -333,12 +459,22 @@ pub unsafe extern "C" fn CvrStoryAttentionAfter(user: usize, transform: *mut f32
                 if scanning {
                     match gaze_select_point(t) {
                         Some(p) => point = p,
-                        None => return,
+                        None => {
+                            gaze_log_tick(true, Some(|g| g.no_point += 1));
+                            return;
+                        }
                     }
                 }
-                if turn_toward(t, &point) {
+                let turned = turn_toward(t, &point);
+                if turned {
                     count(if scanning { &CyberpunkVR_GazeSelectTurns } else { &CyberpunkVR_ReachTurns });
                 }
+                if scanning {
+                    gaze_log_tick(true, Some(if turned { |g: &mut GazeLog| g.turned += 1 } else { |g: &mut GazeLog| g.refused += 1 }));
+                }
+            } else if scanning {
+                // The targeting system updates other users' rays through this site too (NPCs, devices).
+                gaze_log_tick(true, Some(|g| g.not_player += 1));
             }
             return;
         }

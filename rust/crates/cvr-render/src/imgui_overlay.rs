@@ -68,13 +68,14 @@ mod table {
         safe fn cvr_cpp_lua_pass_raw_input(lparam: isize) -> bool;
     }
     /// The world-space debug drawing, in its order: the hand locator, the collision view, the barrel crosshair, the left gun's dot, the
-    /// full-body calibration's helpers, the ADS telemetry.
+    /// full-body calibration's helpers, the eye tracking's (its calibration target and marker), the ADS telemetry.
     extern "C" fn debug_draws() {
         crate::overlay_hands::cvr_overlay_hand_locator();
         crate::overlay_debug_view::cvr_overlay_debug_view();
         crate::overlay_crosshair::cvr_overlay_barrel_crosshair();
         crate::overlay_barrel::cvr_overlay_left_barrel_dot();
         crate::overlay_fbt_helpers::cvr_overlay_fbt_helpers();
+        crate::overlay_gaze::cvr_overlay_gaze();
         crate::overlay_telemetry::cvr_overlay_compact_ads_telemetry();
     }
     pub(super) static RT: OverlayRuntime = OverlayRuntime {

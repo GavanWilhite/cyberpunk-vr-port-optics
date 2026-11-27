@@ -9,14 +9,16 @@ Scope: **scanner mode only; glance to select which target to quickhack; zoom for
 
 | Piece | Where | State |
 |---|---|---|
-| Gaze logic with no game in it: calibration, blink hold, glance-to-select, the zoom's dwell machine | `rust/crates/cvr-gaze` (new, no dependencies) | 35 unit tests pass (`cargo test -p cvr-gaze`) |
-| Eye gaze from OpenXR (`XR_EXT_eye_gaze_interaction`) | `rust/crates/cvr-xr/src/eye_gaze.rs` (new) + 5 call sites | compiles for Windows; **never run** |
-| The scanner's target follows the eyes | `cvr-rig/src/vrik/story_attention.rs`, `xinput.rs` | compiles; **never run** |
-| Steam Frame controller vibration | `cvr-xr/src/actions.rs` | compiles; **never run** |
+| Gaze logic with no game in it: calibration fit, the calibration run, settings text, blink hold, glance-to-select, the zoom's dwell machine | `rust/crates/cvr-gaze` (no dependencies) | 49 unit tests pass (`cargo test -p cvr-gaze`) |
+| Eye gaze from OpenXR (`XR_EXT_eye_gaze_interaction`), its settings file, status, log and trace, the calibration run's driver | `rust/crates/cvr-xr/src/eye_gaze.rs` + 5 call sites | builds; **never run** |
+| The scanner's target follows the eyes | `cvr-rig/src/vrik/story_attention.rs`, `xinput.rs` | builds; **never run** |
+| Settings section (F10 overlay and VR menu, CONTROLS > EYE TRACKING) | `cvr-render/src/overlay_panels.rs` | builds; **never run** |
+| Calibration lights and the gaze marker, drawn into both eyes | `cvr-render/src/overlay_gaze.rs` | builds; **never run** |
+| Calibration step in the first-launch setup | `cvr-ffi/src/mechanics/lobby_setup.rs` | builds; **never run** |
+| Steam Frame controller vibration | `cvr-xr/src/actions.rs` | builds; **never run** |
 | Scanner zoom window | not wired (the machine is in `cvr-gaze/src/zoom.rs`) | see "Zoom" |
 
-Nothing here has been run in the game. The whole Rust side type-checks for `x86_64-pc-windows-msvc`; the DLL itself
-was not linked (see "Building").
+Nothing here has been run in the game. The DLL builds and links on CI (`.github/workflows/gaze-build.yml`).
 
 ## How glance-to-select works
 
@@ -33,36 +35,98 @@ the scan, the quickhack list, the upload -- is the game's own, unchanged. No new
 **The first thing to judge in the headset:** resting the eyes on the quickhack PANEL before touching the stick moves
 the ray off the target. If that is annoying, the fix is a lock on the game's object (hold the entity the scanner has,
 release on a rest on another entity). That needs the game's answer per frame and so has to be built with the game running.
-`xr_gaze_select_follow=1` gives the raw follow-the-eyes ray for comparison.
+"Target moves: with every glance" (`select_follow=1`) gives the raw follow-the-eyes ray for comparison.
 
-## Settings (`cyberpunkvrport\config\vrport.ini`)
+## Settings (`cyberpunkvrport\config\gaze.ini`)
 
-    xr_eye_gaze=1               everything below needs this; without it the patch does nothing
-    xr_gaze_scanner_target=1    default 1
-    xr_gaze_select_follow=0     default 0 (fixation); 1 = the ray on the gaze every tick
-    xr_gaze_calibration=1       default 1: the prototype's measured fit; 0 = none
-    xr_gaze_cal_yaw_a/_b/_c, xr_gaze_cal_pitch_a/_b/_c    your own fit (degrees)
-    xr_gaze_log=1               one line a second in the port's log
+A file of the patch's own. **Not `vrport.ini`:** that file is rewritten from the keys the live controls know every
+time any setting is saved, so a key they do not know is deleted. The first patch kept its keys there and lost them
+on the first save.
 
-The default calibration is the four-corner fit from the prototype (2026-10-10, residual 0.3 degrees). It was measured
-against Godot's head camera; the port measures against OpenXR's VIEW space, which should be the same frame. If the
-selection sits consistently off, try `xr_gaze_calibration=0` and compare.
+Everything is edited from the port's settings, **CONTROLS > EYE TRACKING**, in the F10 overlay and in the VR menu
+(one definition serves both). The file is written whole on every change.
+
+    eye_tracking=1        asks the runtime for eye gaze at the next start, when it offers it (default 1)
+    scanner_target=1      the scanner's target follows the eyes
+    select_follow=0       0 the target moves when the eyes REST on a new spot; 1 with every glance
+    select_dwell_ms=120   how long the eyes rest before the target moves (40..600)
+    blink_hold_ms=400     how long the last reading is held through a blink (0..1500)
+    calibration=1         0 none, 1 the measured default (Steam Frame, 2026-10-10), 2 your own
+    cal_yaw_a/_b/_c, cal_pitch_a/_b/_c, cal_check_deg     your own fit and its error on the check targets
+    log=0                 0 quiet, 1 a line a second, 2 also every sample in log\gaze_trace.jsonl
+    marker=0              1 draws a ring where the port thinks you look
+
+Eye tracking is ON by default now: on a headset without it the extension is simply not offered and nothing happens.
+
+## Calibration
+
+Nine lights fixed to the head, two metres out, one after another: five for the fit (centre and corners at 12 x 8
+degrees), then four check targets (the edge midpoints) the fit never saw. A light is yellow while the eye travels
+to it and green while it is read; nothing shrinks or moves. About 15 seconds.
+
+The new fit is kept only if it beats the calibration in use on the check targets, or is within 1.5 degrees there.
+A blink pauses a light; it does not fail the run. The run reads the tracker's RAW output, so it measures the
+tracker whatever calibration is in force.
+
+Started from two places:
+- **First-launch setup** (the lobby's holo), after the height, on a headset whose runtime gives eye tracking.
+  If the extension is there but nothing arrives, the page says to share eye tracking in SteamVR
+  (Settings > Steam Link) and close the dashboard. The exact label of that SteamVR switch is unconfirmed.
+- **CONTROLS > EYE TRACKING > Calibrate eye tracking**, any time. The VR menu closes itself for the run; the F10
+  overlay does not, so close it or it covers the lights.
+
+## Status
+
+The settings' first line, and `[eye-gaze]` in the log:
+
+| Status | Meaning |
+|---|---|
+| Off | switched off in the settings |
+| NotOffered | the runtime does not list the extension |
+| Unsupported | the extension is listed but the system reports no eye tracking |
+| Refused | the action, binding or space was refused (the log has the result code) |
+| Waiting | set up, and no sample yet: sharing off, dashboard open, no focus |
+| Tracking | samples arrive |
+| Lost | samples arrived and have stopped for over a second |
+
+## Logging
+
+`cyberpunkvrport\log\cyberpunkvrport.log`, lines tagged `[eye-gaze]` (the tracker) and `[gaze-select]` (the
+scanner's target).
+
+- **Always:** the settings read; the runtime's eye-related extensions; `supportsEyeGazeInteraction`; the action,
+  binding suggestion and space with their result codes; the first sample and how long it took; a "what to check"
+  line after 5 s of silence; every calibration run with each target's raw reading and the fits' errors; every
+  settings change.
+- **`log=1`:** every change of the action's active state, of the location flags, of the result codes, of the bound
+  interaction profile and of the source (eye / hold / none); a line a second with the rates and the last raw and
+  corrected angles; the scanner going up and down; each target selected, moved, lost, frozen; a line a second
+  with what the look-at hook did (turned / no point / not the player's ray / refused).
+- **`log=2`:** all of that plus `log\gaze_trace.jsonl`: one JSON object a line with `t` (ms) and `ev`
+  (`start`, `sample`, `state`, `cal`, `select`, `turn`, `settings`, `cap`). Every sample is a line, so it stops
+  at 48 MB. The schema is at the top of `cvr-xr/src/eye_gaze.rs`.
+
+The **marker** is the fastest check in the headset: a cyan ring on the corrected gaze (yellow while held through a
+blink) and a grey dot on the raw reading. If the ring sits on what you look at, calibration is good.
 
 ## First run, in order
 
-1. `xr_eye_gaze=1`, `xr_gaze_log=1`. Start. In `cyberpunkvrport\log\cyberpunkvrport.log` look for `[eye-gaze]`:
-   the extension available, `suggest bindings ... -> 0`, `gaze space created`, then `the eyes are tracked`.
+1. Set `log=1` (settings, or `gaze.ini`). Start. In the log look for `[eye-gaze]`: the extension available,
+   `supportsEyeGazeInteraction = true`, `suggest bindings ... -> SUCCESS`, `gaze space created`, then
+   `THE EYES ARE TRACKED`. A `NO SAMPLE after 5 s` line means the runtime is not passing the eyes on.
    The prototype found gaze only arrives once the SteamVR dashboard is dismissed.
-2. Look around with the log on: `raw yaw/pitch` should follow the eyes, right and up positive.
-3. Scanner up: the highlight should land on what you look at, not the head's centre.
-4. Vertical offset: the port keeps a "gaze centre" for asymmetric lenses (`cvr-xr/src/gaze.rs`). If the selection is
-   high or low by a fixed amount, that offset and this patch's assumption (the look-at ray's frame = the head's) disagree.
-5. Vibration: `OpenXRManager[Input]: suggest bindings /interaction_profiles/valve/frame_controller_valve -> 0 (count=26)`
-   and a `bound outputs ... count=2` line mean it took. A negative result followed by `suggested without them` means
-   the runtime does not offer haptics on that profile under that path.
+2. Turn the marker on and look around: the ring should follow the eyes, right and up positive.
+3. Calibrate; read the two error numbers. Under about 1 degree on the check targets is good.
+4. Scanner up: the highlight should land on what you look at, not the head's centre. `[gaze-select]` lines say
+   what the target did and why.
+5. Vertical offset: the port keeps a "gaze centre" for asymmetric lenses (`cvr-xr/src/gaze.rs`). If the selection
+   is high or low by a fixed amount while the marker is right, the look-at ray's frame is not the head's.
+6. Vibration: `OpenXRManager[Input]: suggest bindings /interaction_profiles/valve/frame_controller_valve -> 0 (count=26)`
+   means the haptic outputs took. A negative result followed by `suggested without them` means the runtime does not
+   offer haptics on that profile under that path.
 
-Without a headset: PR #288's test override is here under the same names -- set the exported
-`CyberpunkVR_TestEyeGazeEnable` to 1 and `CyberpunkVR_TestEyeGazeTanX/TanY` to the ray's tangents (2 = a dropout).
+Without a headset: PR #288's test override is exported under the same names -- set `CyberpunkVR_TestEyeGazeEnable`
+to 1 and `CyberpunkVR_TestEyeGazeTanX/TanY` to the ray's tangents (2 = a dropout). It drives the calibration run too.
 
 ## Zoom
 

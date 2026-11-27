@@ -360,6 +360,7 @@ pub mod overlay_exports;
 // The FBT calibration helpers (src/Fbt/Game/Helpers.cpp, DrawFbtCalibrationHelpers).
 #[cfg(feature = "rust-build")]
 pub mod overlay_fbt_helpers;
+pub mod overlay_gaze;
 // The FBT calibration in the game (src/Fbt/Game/Calibration.cpp): the steps, the cross, the texts and the file.
 #[cfg(feature = "rust-build")]
 pub mod fbt_calibration;

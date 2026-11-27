@@ -111,17 +111,17 @@ const LINE_COLOR: u32 = col32(255, 60, 60, 240);
 // The arrow: head-locked, ARROW_DISTANCE_M ahead, hidden once the view is ARROW_HIDE_DEG below the horizon.
 const ARROW_DISTANCE_M: f32 = 1.5;
 const ARROW_HIDE_DEG: f32 = 30.0;
-const ARROW_COLOR: u32 = col32(255, 220, 0, 235);
+pub(crate) const ARROW_COLOR: u32 = col32(255, 220, 0, 235);
 // Cyan for the cross (the VR menu's chrome), green on a mark reached.
-const NEON_CYAN: u32 = col32(110, 220, 255, 240);
-const NEON_GREEN: u32 = col32(60, 230, 90, 240);
+pub(crate) const NEON_CYAN: u32 = col32(110, 220, 255, 240);
+pub(crate) const NEON_GREEN: u32 = col32(60, 230, 90, 240);
 const PLATE: u32 = col32(10, 10, 10, 200);
 const PLATE_ROUNDING: f32 = 8.0;
 // The lights: green (the trackers, a mark reached), yellow (near), red (off).
 const LIGHT_GREEN: u32 = NEON_GREEN;
 const LIGHT_YELLOW: u32 = ARROW_COLOR;
 const LIGHT_RED: u32 = col32(255, 80, 70, 240);
-const REFUSAL_COLOR: u32 = col32(255, 80, 70, 255);
+pub(crate) const REFUSAL_COLOR: u32 = col32(255, 80, 70, 255);
 
 // The glow (under whatever is drawn next), then the tube: stroke(colour, thickness) draws the shape once.
 fn neon_glow(color: u32, core: f32, stroke: &mut impl FnMut(u32, f32)) {
@@ -164,15 +164,31 @@ struct EyeView {
     windows: [EyeWindow; 2],
 }
 /// The drawing of one frame.
-struct Painter<'a> {
+pub(crate) struct Painter<'a> {
     r: &'a FbtHelpersRuntime,
     v: EyeView,
     dl: DrawList,
     font: Font,
 }
 impl Painter<'_> {
+    /// How many eyes the frame holds (two halves under engine stereo).
+    pub(crate) fn eyes(&self) -> i32 {
+        if self.v.stereo { 2 } else { 1 }
+    }
+    /// Drawing kept to one eye's part of the frame, until `unclip`.
+    pub(crate) fn clip(&self, eye: i32) {
+        let left = eye as f32 * self.v.eye_size[0];
+        self.dl.push_clip_rect([left, 0.0], [left + self.v.eye_size[0], self.v.eye_size[1]], true);
+    }
+    pub(crate) fn unclip(&self) {
+        self.dl.pop_clip_rect();
+    }
+    /// A point fixed to the head (OpenXR axes: x right, y up, -z ahead; metres), in the world.
+    pub(crate) fn head_point(&self, p: [f32; 3]) -> [f32; 3] {
+        head_to_world(self.v.cam, self.v.quat, p)
+    }
     /// A world point as seen from one eye (0 the left half of the frame, 1 the right), in backbuffer pixels.
-    fn project(&self, eye: i32, world: [f32; 3]) -> Option<Vec2> {
+    pub(crate) fn project(&self, eye: i32, world: [f32; 3]) -> Option<Vec2> {
         let v = &self.v;
         let l = eye_local(v.cam, v.quat, v.right, v.half_ipd, v.stereo, eye, world);
         let mut s = [0.0f32; 2];
@@ -192,7 +208,7 @@ impl Painter<'_> {
     }
     /// A neon light the size of the device at that distance: a soft halo fading out, a thin ring, a bright core,
     /// whiter in its centre.
-    fn ball(&self, eye: i32, world: [f32; 3], color: u32, radius: f32) {
+    pub(crate) fn ball(&self, eye: i32, world: [f32; 3], color: u32, radius: f32) {
         let Some((c, r)) = self.disc(eye, world, radius) else { return };
         let dl = self.dl;
         dl.circle_filled_segments(c, r * 2.2, with_alpha(color, 0.08), 40);
@@ -203,7 +219,7 @@ impl Painter<'_> {
         dl.circle_filled_segments(c, r * 0.38, whiter(color, 0.7), 24);
     }
     /// A ring of a world radius around a world point, facing the eye.
-    fn ring(&self, eye: i32, world: [f32; 3], radius: f32, color: u32) {
+    pub(crate) fn ring(&self, eye: i32, world: [f32; 3], radius: f32, color: u32) {
         let Some((c, r)) = self.disc(eye, world, radius) else { return };
         let dl = self.dl;
         neon(color, 3.0, |col, t| dl.circle_segments(c, r, col, 32, t));
@@ -222,7 +238,7 @@ impl Painter<'_> {
     /// A text on a dark plate, centred under the gaze: centred on that height or, given `top` (screen pixels, >= 0),
     /// its plate starting there. Returns the plate's bottom, for the next text to go under it (-1 when nothing was
     /// drawn).
-    fn step_text(&self, eye: i32, text: &CStr, color: u32, top: f32) -> f32 {
+    pub(crate) fn step_text(&self, eye: i32, text: &CStr, color: u32, top: f32) -> f32 {
         const PAD_X: f32 = 14.0;
         const PAD_Y: f32 = 10.0;
         if text.is_empty() {
@@ -275,21 +291,12 @@ fn text(r: &FbtHelpersRuntime, slot: i32) -> CString {
     unsafe { CStr::from_ptr(p) }.to_owned()
 }
 
-/// DrawFbtCalibrationHelpers.
-#[no_mangle]
-pub extern "C" fn cvr_overlay_fbt_helpers() {
-    let r = &table::RT;
-    if !(r.calibrating)() {
-        return;
-    }
-    let mut reference = [[0.0f32; 3]; 3];
-    // SAFETY: the C++ half's player globals.
-    if !(r.reference)(&mut reference) || unsafe { get(&raw const CyberpunkVR_PlayerEntityValid) } == 0 {
-        return;
-    }
+/// The frame's view: the located camera and the eyes. None where nothing can be placed this frame (one picture for
+/// both eyes, no frame size, no located camera yet).
+fn eye_view(r: &FbtHelpersRuntime) -> Option<EyeView> {
     let engine_stereo = (r.engine_stereo)();
     if engine_stereo && (r.one_picture)() {
-        return;
+        return None;
     }
     let backbuffer = Io::get().display_size();
     let mut v = EyeView {
@@ -304,14 +311,14 @@ pub extern "C" fn cvr_overlay_fbt_helpers() {
         windows: [EyeWindow::default(); 2],
     };
     if v.eye_size[0] <= 1.0 || v.eye_size[1] <= 1.0 {
-        return;
+        return None;
     }
     // SAFETY: the located camera, published by the XR thread.
     let (position, quat) = unsafe { (get(&raw const g_lastLocatePosFP), get(&raw const g_lastLocateQuat)) };
     v.cam = position.map(|p| p as f32 / 131072.0);
     v.quat = quat;
     if v.cam[0] * v.cam[0] + v.cam[1] * v.cam[1] + v.cam[2] * v.cam[2] < 1.0 {
-        return;
+        return None;
     }
     v.right = rotate([1.0, 0.0, 0.0], v.quat);
     // SAFETY: the C++ half's IPD and eye switch.
@@ -319,6 +326,30 @@ pub extern "C" fn cvr_overlay_fbt_helpers() {
     v.half_ipd = if half > 0.0001 { half } else { 0.0325 };
     v.main_eye = if unsafe { get(&raw const CyberpunkVR_MainIsRightEye) } != 0 { 1 } else { 0 };
     v.asym = (r.asym_windows)(&mut v.windows);
+    Some(v)
+}
+/// The frame's painter for the other helpers drawn into both eyes (overlay_gaze.rs).
+pub(crate) fn painter() -> Option<Painter<'static>> {
+    let r = &table::RT;
+    let v = eye_view(r)?;
+    let dl = background_draw_list_handle()?;
+    Some(Painter { r, v, dl, font: Font::from_raw((r.font)()) })
+}
+
+/// DrawFbtCalibrationHelpers.
+#[no_mangle]
+pub extern "C" fn cvr_overlay_fbt_helpers() {
+    let r = &table::RT;
+    if !(r.calibrating)() {
+        return;
+    }
+    let mut reference = [[0.0f32; 3]; 3];
+    // SAFETY: the C++ half's player globals.
+    if !(r.reference)(&mut reference) || unsafe { get(&raw const CyberpunkVR_PlayerEntityValid) } == 0 {
+        return;
+    }
+    let Some(v) = eye_view(r) else { return };
+    let engine_stereo = v.stereo;
 
     // SAFETY: the C++ half's player globals.
     let (entity_pos, entity_quat) = unsafe { (get(&raw const CyberpunkVR_PlayerEntityPos), get(&raw const CyberpunkVR_PlayerEntityQuat)) };

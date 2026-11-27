@@ -40,15 +40,31 @@ impl Default for Config {
     }
 }
 
+/// What a step did to the held point, for the log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    None,
+    /// A first fixation: the ray leaves the head's line.
+    Selected,
+    /// A fixation on a new spot.
+    Moved,
+    /// The gaze was gone too long: the head's ray again.
+    Lost,
+}
+
 pub struct Selector {
     pub config: Config,
+    /// What the last step did.
+    pub event: Event,
+    /// Whether the last step held the point against a rest elsewhere (the freeze).
+    pub frozen: bool,
     point: Option<V3>,
     candidate: Option<(V3, u64)>,
     last_gaze_ms: u64,
 }
 impl Selector {
     pub const fn new(config: Config) -> Selector {
-        Selector { config, point: None, candidate: None, last_gaze_ms: 0 }
+        Selector { config, event: Event::None, frozen: false, point: None, candidate: None, last_gaze_ms: 0 }
     }
     pub fn reset(&mut self) {
         self.point = None;
@@ -61,20 +77,26 @@ impl Selector {
     /// point the ray is turned onto, or None for the head's own ray.
     pub fn step(&mut self, origin: &V3, gaze: Option<V3>, now_ms: u64, freeze: bool) -> Option<V3> {
         let c = self.config;
+        (self.event, self.frozen) = (Event::None, false);
         let Some(g) = gaze.and_then(normalize) else {
             self.candidate = None;
             if self.point.is_some() && now_ms.saturating_sub(self.last_gaze_ms) > c.lost_ms {
                 self.point = None;
+                self.event = Event::Lost;
             }
             return self.point;
         };
         self.last_gaze_ms = now_ms;
         let at = |d: &V3| [origin[0] + d[0] * c.distance_m, origin[1] + d[1] * c.distance_m, origin[2] + d[2] * c.distance_m];
         if freeze && self.point.is_some() {
+            self.frozen = true;
             self.candidate = None;
             return self.point;
         }
         if c.mode == Mode::Follow {
+            if self.point.is_none() {
+                self.event = Event::Selected;
+            }
             self.point = Some(at(&g));
             return self.point;
         }
@@ -92,6 +114,7 @@ impl Selector {
                 Some(p) => normalize([p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]]).is_none_or(|held| angle_deg(&held, &settled) > c.switch_deg),
             };
             if moved {
+                self.event = if self.point.is_none() { Event::Selected } else { Event::Moved };
                 self.point = Some(at(&settled));
             }
         }
@@ -157,6 +180,25 @@ mod tests {
         assert_eq!(s.step(&O, None, 600, false), Some(p));
         assert_eq!(s.step(&O, None, 1600, false), Some(p));
         assert_eq!(s.step(&O, None, 1800, false), None);
+        assert_eq!(s.event, Event::Lost);
+    }
+    #[test]
+    fn events_name_what_happened() {
+        let mut s = Selector::new(Config::default());
+        let mut seen = Vec::new();
+        for (yaw, from) in [(0.0, 0u64), (0.3, 400), (20.0, 800)] {
+            let mut t = from;
+            while t <= from + 300 {
+                s.step(&O, Some(from_yaw_pitch_deg([yaw, 0.0])), t, false);
+                if s.event != Event::None {
+                    seen.push(s.event);
+                }
+                t += 11;
+            }
+        }
+        assert_eq!(seen, [Event::Selected, Event::Moved]);
+        s.step(&O, Some(from_yaw_pitch_deg([-20.0, 0.0])), 1200, true);
+        assert!(s.frozen);
     }
     #[test]
     fn follow_mode_is_the_gaze() {

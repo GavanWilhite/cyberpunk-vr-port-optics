@@ -38,7 +38,7 @@ A patch for the VR mod that carries the intent of a standalone Godot gaze protot
 
 ## State of the patch
 
-Nothing has been run in the game. No plugin DLL exists yet.
+Nothing has been run in the game. The DLL builds on CI (`gaze-build`); see `sprint/` for where the work stands.
 
 | Piece | Files | State |
 |---|---|---|
@@ -51,7 +51,9 @@ Nothing has been run in the game. No plugin DLL exists yet.
 | CI build | `.github/workflows/gaze-build.yml` | untested |
 | Notes | `gaze-optics/gaze-optics.md` | |
 
-Everything is off unless `cyberpunkvrport\config\vrport.ini` has `xr_eye_gaze=1`.
+Settings are in `cyberpunkvrport\config\gaze.ini`, not `vrport.ini` (which deletes keys it does not know on every
+save). Eye tracking is on by default and does nothing where the runtime does not offer it. `gaze-optics.md` has the
+keys, the calibration, the status values and the logging.
 
 ### How glance-to-select works
 
@@ -63,7 +65,7 @@ fixation instead. Rules, in `cvr-gaze/src/select.rs`:
 - the ray moves when the gaze has rested about 120 ms on a new spot (within 1.5 degrees), not during a jump;
 - a blink holds 0.4 s, then the head's ray returns;
 - frozen while the hack list is worked: left stick past 0.30 (1.5 s linger) or X held (0.6 s);
-- `xr_gaze_select_follow=1` makes the ray follow the gaze every tick, for comparison.
+- `select_follow=1` makes the ray follow the gaze every tick, for comparison.
 
 ### Assumptions that have not been checked
 
@@ -171,7 +173,7 @@ the COPY. Never in the live install.
 ## Suggested order
 
 1. Get a DLL built (fork + Actions). Until then nothing can be tested.
-2. First run with `xr_eye_gaze=1`, `xr_gaze_log=1`: follow the checklist in `gaze-optics.md`.
+2. First run with `log=1` in `gaze.ini`: follow the checklist in `gaze-optics.md`.
 3. Fix whatever the first run shows for gaze input and target selection.
 4. Build the zoom window (the priority).
 5. Object lock for the quickhack panel problem.

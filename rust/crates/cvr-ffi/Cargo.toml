@@ -17,6 +17,7 @@ cvr-rig = { path = "../cvr-rig" }
 cvr-physhands = { path = "../cvr-physhands" }
 cvr-settings = { path = "../cvr-settings" }
 cvr-xr = { path = "../cvr-xr" }
+cvr-gaze = { path = "../cvr-gaze" }
 cvr-gpu = { path = "../cvr-gpu" }
 cvr-render = { path = "../cvr-render" }
 cvr-crt = { path = "../cvr-crt" }

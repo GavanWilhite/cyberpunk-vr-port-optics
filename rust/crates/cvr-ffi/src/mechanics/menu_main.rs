@@ -995,7 +995,8 @@ pub(super) fn open(m: &mut Menu, cam: Option<Cam>, initial: Option<&str>) -> boo
     if !super::menu_vendor::interface_enabled() {
         return false;
     }
-    if m.wait_transition || pre_game() || m.fbt_calibrating {
+    // The eye tracking's calibration draws its lights where the menu would stand.
+    if m.wait_transition || pre_game() || m.fbt_calibrating || cvr_xr::eye_gaze::cvr_eye_gaze_calibrating() {
         return false;
     }
     if super::menu_appearance::current() && initial != Some("appearance") {
@@ -1673,7 +1674,7 @@ fn tick(m: &mut Menu, dt: f64) {
 }
 fn fbt(m: &mut Menu) {
     let on = sp::native::<i32>("VRFbtCalibrating", &[]) == Some(1);
-    if on && m.open {
+    if (on || cvr_xr::eye_gaze::cvr_eye_gaze_calibrating()) && m.open {
         close(m);
     }
     if on && !m.fbt_calibrating {

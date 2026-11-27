@@ -162,7 +162,7 @@ pub unsafe extern "C" fn cvr_cpp_xr_optional_extensions(
     if !tracker.is_null() {
         enabled.push(tracker);
     }
-    // the eyes' (only with xr_eye_gaze=1)
+    // the eyes' (unless gaze.ini switches eye tracking off)
     // SAFETY: the caller's properties.
     let eye_gaze = unsafe { cvr_xr::eye_gaze::cvr_eye_gaze_choose_extension(available, count) };
     if !eye_gaze.is_null() {

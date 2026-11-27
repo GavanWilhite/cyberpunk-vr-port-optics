@@ -2486,6 +2486,119 @@ fn fbt_settings(rt: &ControlsRuntime) {
     ui::end_disabled();
     ui::end_disabled();
 }
+/// The EYE TRACKING section (cvr-xr eye_gaze.rs; the settings are config\gaze.ini's): where the tracking stands, the
+/// scanner's target on the eyes and how it moves, the calibration run and which calibration is in use, and what is
+/// written to the log. Shown on every headset, so that one without eye tracking says so instead of hiding it.
+fn eye_tracking_settings() {
+    use cvr_gaze::settings::{CalibrationChoice, LogLevel, Settings};
+    use cvr_xr::eye_gaze::{self as gaze, Status};
+    if !ui::collapsing_header(c"EYE TRACKING", DEFAULT_OPEN) {
+        return;
+    }
+    let before = gaze::settings();
+    let mut v = before;
+    let status = gaze::status();
+    const GOOD: [f32; 4] = [0.4, 1.0, 0.4, 1.0];
+    const WARN: [f32; 4] = [1.0, 0.75, 0.2, 1.0];
+    const DIM: [f32; 4] = [0.7, 0.7, 0.7, 1.0];
+    match status {
+        Status::Tracking => ui::text_colored(GOOD, c"Eye tracking: working.", &[]),
+        Status::Lost => ui::text_colored(WARN, c"Eye tracking: no eyes seen right now (headset off, or the tracker lost them).", &[]),
+        Status::Waiting => {
+            ui::text_colored(WARN, c"Eye tracking: the headset offers it, but nothing is arriving.", &[]);
+            ui::text_wrapped(c"In SteamVR open Settings > Steam Link and share eye tracking with applications; close the SteamVR dashboard; make sure the headset's own eye tracking is on.", &[]);
+        }
+        Status::NotOffered => ui::text_colored(DIM, c"Eye tracking: not offered by this headset or this connection.", &[]),
+        Status::Unsupported => ui::text_colored(DIM, c"Eye tracking: this headset reports none.", &[]),
+        Status::Refused => ui::text_colored(WARN, c"Eye tracking: the runtime refused the setup (see cyberpunkvrport.log, [eye-gaze]).", &[]),
+        Status::Off => ui::text_colored(DIM, c"Eye tracking: off.", &[]),
+    }
+    ui::checkbox(c"Enable eye tracking", &mut v.enabled);
+    ui::tooltip(c"Reads where your eyes look, on headsets with eye tracking (Steam Frame, Quest Pro, ...).\nTurning it on or off applies at the next game start.");
+    if gaze::restart_needed() {
+        ui::text_colored(WARN, c"Restart the game to apply.", &[]);
+    }
+    ui::begin_disabled(!v.enabled);
+    ui::checkbox(c"Scanner target follows your eyes", &mut v.scanner_target);
+    ui::tooltip(c"With the scanner up, what you look at is what gets scanned and quickhacked,\ninstead of what your head points at. A hand reaching for something still comes first.");
+    ui::begin_disabled(!v.scanner_target);
+    let mut mode = i32::from(v.select_follow);
+    if ui::combo(c"Target moves", &mut mode, &[c"When your eyes rest on something", c"With every glance"]) {
+        v.select_follow = mode == 1;
+    }
+    ui::tooltip(c"When your eyes rest: the target stays put while you glance at the quickhack list.\nWith every glance: the raw gaze, for comparison.");
+    ui::begin_disabled(v.select_follow);
+    let mut dwell = v.select_dwell_ms as i32;
+    if ui::slider_int_fmt(c"Rest time before the target moves", &mut dwell, Settings::DWELL_MS.0 as i32, Settings::DWELL_MS.1 as i32, c"%d ms") {
+        v.select_dwell_ms = dwell.clamp(Settings::DWELL_MS.0 as i32, Settings::DWELL_MS.1 as i32) as u32;
+    }
+    ui::tooltip(c"Shorter: the target follows faster and jumps more easily. Default 120 ms.");
+    ui::end_disabled();
+    ui::end_disabled();
+    let mut hold = v.blink_hold_ms as i32;
+    if ui::slider_int_fmt(c"Hold through a blink", &mut hold, Settings::HOLD_MS.0 as i32, Settings::HOLD_MS.1 as i32, c"%d ms") {
+        v.blink_hold_ms = hold.clamp(Settings::HOLD_MS.0 as i32, Settings::HOLD_MS.1 as i32) as u32;
+    }
+    ui::tooltip(c"How long the last place you looked is kept when the tracker loses your eyes. Default 400 ms.");
+
+    ui::separator();
+    let run = gaze::calibration_view();
+    if matches!(run.phase, 1 | 2) {
+        if ui::button(c"Cancel eye tracking calibration") {
+            gaze::calibration_cancel();
+        }
+        ui::progress_bar(run.progress, 280.0, 0.0);
+    } else {
+        let can = matches!(status, Status::Tracking | Status::Lost | Status::Waiting);
+        ui::begin_disabled(!can);
+        if ui::button(c"Calibrate eye tracking") {
+            gaze::calibration_start();
+        }
+        ui::tooltip(c"About 15 seconds: nine lights appear one after another. Keep your head still and look at each\nuntil it turns green. Close this window first so nothing covers them.\nThe new calibration is kept only if it is better than the one in use.");
+        ui::end_disabled();
+        match (run.phase, run.failure) {
+            (3, _) => ui::text_colored(GOOD, c"Calibrated: %.1f degrees off on the check targets (before: %.1f).", &[Arg::F(run.check_deg as f64), Arg::F(run.previous_check_deg as f64)]),
+            (4, 1) => ui::text_colored(WARN, c"Last run: no eye tracking arrived.", &[]),
+            (4, 2) => ui::text_colored(WARN, c"Last run: the eyes did not settle on a light.", &[]),
+            (4, 3) => ui::text_colored(WARN, c"Last run: not kept (%.1f degrees off; the one in use: %.1f).", &[Arg::F(run.check_deg as f64), Arg::F(run.previous_check_deg as f64)]),
+            _ => {}
+        }
+    }
+    let has_own = v.own != cvr_gaze::calib::Calibration::IDENTITY;
+    let mut choice = match v.calibration {
+        CalibrationChoice::None => 0,
+        CalibrationChoice::Measured => 1,
+        CalibrationChoice::Own => 2,
+    };
+    if ui::combo(c"Calibration in use", &mut choice, &[c"None (the tracker's own reading)", c"Measured default (Steam Frame)", c"Your own"]) {
+        v.calibration = match choice {
+            0 => CalibrationChoice::None,
+            2 if has_own => CalibrationChoice::Own,
+            _ => CalibrationChoice::Measured,
+        };
+    }
+    ui::tooltip(c"Your own: from the calibration above (run it first).\nMeasured default: one wearer's Steam Frame. None: for comparing.");
+    if has_own && v.own_check_deg > 0.0 {
+        ui::text_disabled(c"Your own calibration: %.1f degrees off on its check targets.", &[Arg::F(v.own_check_deg as f64)]);
+    }
+
+    ui::separator();
+    ui::checkbox(c"Show where the port thinks you look", &mut v.marker);
+    ui::tooltip(c"A ring on your corrected gaze (yellow while held through a blink) and a small dot on the tracker's\nraw reading. If the ring sits on what you look at, the calibration is good.");
+    let mut level = v.log as i32;
+    if ui::combo(c"Eye tracking log", &mut level, &[c"Quiet", c"A line every second", c"Every sample (trace file)"]) {
+        v.log = match level {
+            2 => LogLevel::Trace,
+            1 => LogLevel::Summary,
+            _ => LogLevel::Quiet,
+        };
+    }
+    ui::tooltip(c"For bug reports. A line every second: rates, angles and every state change, in cyberpunkvrport.log.\nEvery sample: also log\\gaze_trace.jsonl, one JSON object per sample and per decision (up to 48 MB).");
+    ui::end_disabled();
+    if v != before {
+        gaze::set_settings(v);
+    }
+}
 /// The CONTROLS section's page: `static int page=0;` -- GENERAL, DRIVING, BINDINGS.
 static CONTROLS_PAGE: core::sync::atomic::AtomicI32 = core::sync::atomic::AtomicI32::new(0);
 /// The hand aim switch: `static bool s_weaponAim = true;` -- the backend's m_weaponAimEnable also starts at 1.
@@ -2570,6 +2683,7 @@ Left stick turns: the buttons and the sticks mirrored.",
     }
 
     fbt_settings(rt); // formerly Fbt/Game/Menu.cpp
+    eye_tracking_settings();
 
     // Weapon aim: bullets / projectiles fly down the weapon barrel (controller-pointed) instead of the camera
     // crosshair; the RED4ext plugin applies it.

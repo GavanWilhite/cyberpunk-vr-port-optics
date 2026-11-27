@@ -7,11 +7,13 @@
 //!     Cyberware prototype's (godot/scripts/gaze_provider.gd), so its measured calibration carries over unchanged.
 //!   - The game's axes are +X right, +Y ahead, +Z up; a quaternion is [x, y, z, w].
 //!
-//! Modules: `calib` the affine fit, `tracker` the blink hold, `aim` the look-at turn, `select` which point the
+//! Modules: `calib` the affine fit, `calibrate` the session that measures it on head-fixed targets, `tracker` the blink hold, `aim` the look-at turn, `select` which point the
 //! scanner's ray holds (glance to select), `zoom` the scanner zoom's dwell / keep-alive machine.
 pub mod aim;
 pub mod calib;
+pub mod calibrate;
 pub mod select;
+pub mod settings;
 pub mod tracker;
 pub mod zoom;
 
