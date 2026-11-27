@@ -815,6 +815,10 @@ pub unsafe extern "C" fn cvr_xinput_merge(user: u32, state: *mut XState, real_re
             if x_down && !m.x_was_down {
                 m.apply_until = now + pulse_ms;
             }
+            if x_down {
+                // the hack going up: the target it goes to is the one held
+                super::story_attention::gaze_select_freeze(600);
+            }
             m.x_was_down = x_down;
             if CyberpunkVR_ScannerTriggerTag != 0 {
                 let rt_down = if m.rt_was_down { vr.right_trigger > 0.35 } else { vr.right_trigger > 0.65 };
@@ -984,6 +988,10 @@ pub unsafe extern "C" fn cvr_xinput_merge(user: u32, state: *mut XState, real_re
         if nav_dir != 0 && nav_dir != m.nav_armed_dir {
             m.nav_armed_dir = nav_dir;
             send_list_key(nav_dir > 0);
+        }
+        // The hack list in hand: the eyes read it, so the glance-selected target is held (story_attention.rs).
+        if scanner_ly.abs() > 0.30 {
+            super::story_attention::gaze_select_freeze(1500);
         }
         if nav_dir != 0 {
             ly = 0.0;

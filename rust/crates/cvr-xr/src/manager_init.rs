@@ -199,6 +199,8 @@ pub unsafe extern "C" fn cvr_xr_manager_init_graphics(device: *mut c_void, queue
     if c.action_set != 0 {
         // SAFETY: the session and its hand spaces.
         unsafe { crate::trackers::cvr_trackers_on_session_created(c.session, c.hand_spaces.as_ptr()) };
+        // SAFETY: the session.
+        unsafe { crate::eye_gaze::cvr_eye_gaze_on_session_created(c.session) };
     }
     crate::events::cvr_xr_session_shared_ref().stop_frame_thread.store(false, Relaxed);
     if c.frame_thread.is_null() {

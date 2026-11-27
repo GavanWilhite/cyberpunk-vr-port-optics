@@ -13,6 +13,7 @@ cvr-crt = { path = "../cvr-crt" }
 cvr-engine = { path = "../cvr-engine" }
 cvr-host = { path = "../cvr-host" }
 cvr-input = { path = "../cvr-input" }
+cvr-gaze = { path = "../cvr-gaze" }
 cvr-physhands = { path = "../cvr-physhands" }
 red4ext-abi = { path = "../red4ext-abi" }
 serde_json = "1"

@@ -324,6 +324,8 @@ pub extern "C" fn cvr_cpp_xr_on_instance_created(instance: u64) {
 pub extern "C" fn cvr_cpp_xr_create_tracker_actions(instance: u64, set: u64) {
     // SAFETY: the runtime's instance and action set handles.
     unsafe { cvr_xr::trackers::cvr_trackers_create_actions(instance, set) }
+    // SAFETY: the same handles; the eyes' pose action (eye_gaze.rs).
+    unsafe { cvr_xr::eye_gaze::cvr_eye_gaze_create_actions(instance, set) }
 }
 
 // ---- the C names the C++ half kept over Rust (B459): the launch window, the log, the depth capture, the GPU

@@ -172,7 +172,7 @@ pub unsafe extern "C" fn cvr_xr_create_actions(instance: u64, input_actions: boo
         let suggest = |profile: &CStr, list: &[(u64, &CStr)]| {
             let mut profile_path = xr::Path::NULL;
             if xrStringToPath(instance, profile.as_ptr(), &mut profile_path).into_raw() < 0 {
-                return;
+                return -1;
             }
             let mut v: Vec<xr::ActionSuggestedBinding> = Vec::with_capacity(list.len());
             for &(action, path) in list {
@@ -196,6 +196,7 @@ pub unsafe extern "C" fn cvr_xr_create_actions(instance: u64, input_actions: boo
             };
             let r = xrSuggestInteractionProfileBindings(instance, &sb);
             log!("OpenXRManager[Input]: suggest bindings {} -> {} (count={})\n", profile.to_str().unwrap_or(""), r.into_raw(), v.len());
+            r.into_raw()
         };
 
         let pose = out.hand_pose;
@@ -221,9 +222,10 @@ pub unsafe extern "C" fn cvr_xr_create_actions(instance: u64, input_actions: boo
         let f = out.steam_frame;
         // Frame: all four face buttons on the right, a left D-pad, separate bumpers; grips stay the VR gestures'.
         if steam_frame {
-            suggest(
-                STEAM_FRAME_PROFILE,
-                &[
+            // The Frame controllers' vibration: the list had no haptic output, so nothing was bound and every pulse
+            // went nowhere (issues #290, #303). Suggested WITH the outputs first; a runtime that refuses the profile
+            // with them (the whole suggestion fails on one unsupported path) gets the list as it was.
+            let mut frame: Vec<(u64, &CStr)> = vec![
                     (pose, c"/user/hand/left/input/grip/pose"),
                     (pose, c"/user/hand/right/input/grip/pose"),
                     (aim, c"/user/hand/left/input/aim/pose"),
@@ -248,8 +250,14 @@ pub unsafe extern "C" fn cvr_xr_create_actions(instance: u64, input_actions: boo
                     (f[6], c"/user/hand/left/input/view/click"),
                     (f[7], c"/user/hand/left/input/bumper/click"),
                     (f[7], c"/user/hand/right/input/bumper/click"),
-                ],
-            );
+                ];
+            let buttons = frame.len();
+            frame.push((haptic, c"/user/hand/left/output/haptic"));
+            frame.push((haptic, c"/user/hand/right/output/haptic"));
+            if suggest(STEAM_FRAME_PROFILE, &frame) < 0 {
+                log!("OpenXRManager[Input]: the Frame profile refused the haptic outputs; suggested without them (no vibration)\n");
+                suggest(STEAM_FRAME_PROFILE, &frame[..buttons]);
+            }
         }
         // Oculus Touch (Quest/Rift): X/Y on the left, A/B on the right, menu = the left menu button.
         suggest(

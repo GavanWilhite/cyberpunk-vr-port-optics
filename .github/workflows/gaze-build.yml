@@ -1,0 +1,55 @@
+# Builds the plugin on a GitHub Windows runner, so no compiler or SDK has to be installed on a gaming PC.
+# UNTESTED as written (made in a Linux sandbox that cannot run it). Runs on every push to gaze-optics that touches
+# the code or this file (not the notes): the artifact is the DLL pair to drop over a COPY of the game folder that
+# already has the 0.2.5.9 release in it.
+name: gaze-build
+on:
+  workflow_dispatch:
+  push:
+    branches: [gaze-optics]
+    paths:
+      - 'rust/**'
+      - 'src/**'
+      - 'include/**'
+      - 'cmake/**'
+      - 'externals/**'
+      - 'CMakeLists.txt'
+      - '.github/workflows/gaze-build.yml'
+concurrency:
+  group: gaze-build-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Rust (the pinned toolchain comes from rust/rust-toolchain.toml)
+        run: rustup show
+        working-directory: rust
+      - name: Gaze logic tests
+        run: cargo test -p cvr-gaze --locked
+        working-directory: rust
+      - name: The pinned RED4ext SDK
+        run: cargo xtask sdk ${{ github.workspace }}\build\sdk
+        working-directory: rust
+      # xtask's own `build` names one Visual Studio generator; the runner's default generator is used instead.
+      - name: Configure
+        run: cmake -S . -B build\gaze -A x64 -DCVR_RUST_VRIK=ON -DCVR_RED4EXT_SDK_DIR=${{ github.workspace }}\build\sdk
+      - name: Build the plugin
+        run: cmake --build build\gaze --config Release --target cyberpunkvrport_stereo -- /m /v:minimal
+      - name: Build the loader
+        run: cargo build --release --locked -p cvr-loader --target-dir ${{ github.workspace }}\build\loader
+        working-directory: rust
+      - name: Hashes
+        shell: pwsh
+        run: Get-ChildItem -Recurse build -Include cyberpunkvrport.dll,powrprof.dll | Get-FileHash -Algorithm SHA256 | Format-List
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cyberpunkvrport-gaze
+          path: |
+            build/gaze/bin/red4ext/plugins/cyberpunkvrport/**/cyberpunkvrport.dll
+            build/gaze/bin/red4ext/plugins/cyberpunkvrport/**/cyberpunkvrport.pdb
+            build/loader/release/powrprof.dll

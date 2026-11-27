@@ -81,6 +81,7 @@ pub mod submit_thread;
 pub mod swapchains;
 pub mod tracking;
 pub mod trackers;
+pub mod eye_gaze;
 pub mod views;
 pub mod vr_panel;
 pub mod xr_rates;
