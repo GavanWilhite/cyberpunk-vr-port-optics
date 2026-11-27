@@ -162,6 +162,12 @@ pub unsafe extern "C" fn cvr_cpp_xr_optional_extensions(
     if !tracker.is_null() {
         enabled.push(tracker);
     }
+    // the eyes' (only with xr_eye_gaze=1)
+    // SAFETY: the caller's properties.
+    let eye_gaze = unsafe { cvr_xr::eye_gaze::cvr_eye_gaze_choose_extension(available, count) };
+    if !eye_gaze.is_null() {
+        enabled.push(eye_gaze);
+    }
     // the finger grip's (only with xr_grip_from_fingers=1)
     let props: &[openxr_sys::ExtensionProperties] =
         if available.is_null() { &[] } else { unsafe { core::slice::from_raw_parts(available, count as usize) } };
@@ -203,6 +209,8 @@ unsafe extern "C" {
 pub extern "C" fn cvr_cpp_xr_session_destroying() {
     // SAFETY: cvr-xr's trackers, before the session's handles go.
     unsafe { cvr_xr::trackers::cvr_trackers_on_session_destroying() };
+    // SAFETY: cvr-xr's eye gaze, before the session's handles go.
+    unsafe { cvr_xr::eye_gaze::cvr_eye_gaze_on_session_destroying() };
     cvr_fingergrip_session_destroying();
 }
 /// The calibration file's path (config\vrik_calibration.ini), cut short to `size` with its terminator.

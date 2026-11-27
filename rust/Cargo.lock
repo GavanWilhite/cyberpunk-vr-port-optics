@@ -103,6 +103,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "cvr-gaze"
+version = "0.2.5"
+
+[[package]]
 name = "cvr-gpu"
 version = "0.2.5"
 dependencies = [
@@ -173,6 +177,7 @@ dependencies = [
  "cvr-camera",
  "cvr-crt",
  "cvr-engine",
+ "cvr-gaze",
  "cvr-host",
  "cvr-input",
  "cvr-physhands",
@@ -207,6 +212,7 @@ dependencies = [
  "cvr-body",
  "cvr-camera",
  "cvr-crt",
+ "cvr-gaze",
  "cvr-gpu",
  "cvr-host",
  "cvr-input",

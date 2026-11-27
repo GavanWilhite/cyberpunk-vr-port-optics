@@ -130,6 +130,10 @@ extern "C" {
     fn cvr_cpp_device_cam_active() -> bool;
     /// cvr::reach::AimPoint: the point the hand reaches for, while the script gives one (src/Natives/Reach.cpp).
     fn cvr_cpp_reach_aim_point(point: *mut f32) -> bool;
+    /// cvr-xr eye_gaze.rs: the eyes' VIEW-space direction for the scanner's target (false: none, or switched off).
+    fn cvr_eye_gaze_scanner_dir(out: *mut f32) -> bool;
+    fn cvr_eye_gaze_select_follow() -> bool;
+    fn cvr_eye_gaze_scanner_enabled() -> bool;
     /// src/Hooks/StoryAttentionThunk.asm.
     fn CvrStoryAttentionDetour();
 }
@@ -251,6 +255,53 @@ fn turn_toward(transform: &mut [f32; 8], point: &[f32; 3]) -> bool {
     true
 }
 
+/// The scanner's target turns made for the eyes (with the runtime diagnostics on).
+#[no_mangle]
+pub static CyberpunkVR_GazeSelectTurns: AtomicU64 = AtomicU64::new(0);
+/// The hack list is being worked (xinput.rs): the held point is not moved until this tick.
+static GAZE_SELECT_FREEZE_UNTIL: AtomicU64 = AtomicU64::new(0);
+static GAZE_SELECT: Mutex<cvr_gaze::select::Selector> = Mutex::new(cvr_gaze::select::Selector::new(cvr_gaze::select::Config {
+    mode: cvr_gaze::select::Mode::Fixation,
+    rest_deg: 1.5,
+    dwell_ms: 120,
+    switch_deg: 1.0,
+    lost_ms: 1500,
+    distance_m: cvr_gaze::aim::AIM_DISTANCE_M,
+}));
+/// The scanner's stick on the hack list, or its apply button: the selection frozen for `ms` from now.
+pub fn gaze_select_freeze(ms: u64) {
+    GAZE_SELECT_FREEZE_UNTIL.fetch_max(now_ms() + ms, Ordering::Relaxed);
+}
+fn gaze_select_reset() {
+    if let Ok(mut s) = GAZE_SELECT.try_lock() {
+        s.reset();
+    }
+}
+/// The world point the scanner's ray is held on for the eyes: the ray's own frame taken as the head's (cvr-gaze
+/// aim.rs), the gaze carried into the world through it, the fixation rule applied (cvr-gaze select.rs). None: no gaze,
+/// nothing rested on yet -- the ray stays the head's.
+unsafe fn gaze_select_point(t: &[f32; 8]) -> Option<[f32; 3]> {
+    let mut view = [0.0f32; 3];
+    // SAFETY: cvr-xr's export, three floats.
+    let gaze = unsafe { cvr_eye_gaze_scanner_dir(view.as_mut_ptr()) }.then_some(view);
+    let origin = [t[0], t[1], t[2]];
+    let orientation = [t[4], t[5], t[6], t[7]];
+    let world = match gaze {
+        // the far point's direction from the origin is the gaze in the world
+        Some(g) => cvr_gaze::aim::aim_point(&[0.0; 3], &orientation, &g).and_then(cvr_gaze::normalize),
+        None => None,
+    };
+    let now = now_ms();
+    let freeze = now < GAZE_SELECT_FREEZE_UNTIL.load(Ordering::Relaxed);
+    let mut s = GAZE_SELECT.lock().unwrap_or_else(|p| p.into_inner());
+    // SAFETY: cvr-xr's export.
+    s.config.mode = if unsafe { cvr_eye_gaze_select_follow() } { cvr_gaze::select::Mode::Follow } else { cvr_gaze::select::Mode::Fixation };
+    if gaze.is_none() && s.point().is_none() {
+        return None;
+    }
+    s.step(&origin, world, now, freeze)
+}
+
 /// The thunk's call: rcx = rbx (the targeting user's state), rdx = the look-at ray [rbp-70h] (Vector4 + Quaternion).
 #[no_mangle]
 pub unsafe extern "C" fn CvrStoryAttentionAfter(user: usize, transform: *mut f32) {
@@ -262,7 +313,12 @@ pub unsafe extern "C" fn CvrStoryAttentionAfter(user: usize, transform: *mut f32
     unsafe {
         let mut point = [0.0f32; 3];
         let reaching = cvr_cpp_reach_aim_point(point.as_mut_ptr());
-        if sample.mode == NATIVE && !reaching {
+        // GLANCE TO SELECT (scanner only): the ray held on what the eyes rest on. A reaching hand comes first.
+        let scanning = !reaching && cvr_eye_gaze_scanner_enabled() && super::xinput::cvr_input_scanner_vision() == 1;
+        if !scanning {
+            gaze_select_reset();
+        }
+        if sample.mode == NATIVE && !reaching && !scanning {
             return;
         }
         // The native locks the weak owner at user+10/+18 before QueueEvent; user+8 is its EntityID.
@@ -272,10 +328,16 @@ pub unsafe extern "C" fn CvrStoryAttentionAfter(user: usize, transform: *mut f32
         let owner = ObjectKey { address, reference };
         let player = cvr_roomscale_player_identity();
         if !sample.matches(owner, entity, player, now_ms()) {
-            if reaching && player != 0 && owner.address == player && read::<u64>(player + 0x48) == Some(entity) {
+            if (reaching || scanning) && player != 0 && owner.address == player && read::<u64>(player + 0x48) == Some(entity) {
                 let t = &mut *(transform as *mut [f32; 8]);
+                if scanning {
+                    match gaze_select_point(t) {
+                        Some(p) => point = p,
+                        None => return,
+                    }
+                }
                 if turn_toward(t, &point) {
-                    count(&CyberpunkVR_ReachTurns);
+                    count(if scanning { &CyberpunkVR_GazeSelectTurns } else { &CyberpunkVR_ReachTurns });
                 }
             }
             return;

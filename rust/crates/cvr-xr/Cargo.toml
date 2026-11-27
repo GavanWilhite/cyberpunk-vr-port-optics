@@ -10,6 +10,7 @@ cvr-body = { path = "../cvr-body" }
 cvr-camera = { path = "../cvr-camera" }
 cvr-host = { path = "../cvr-host" }
 cvr-input = { path = "../cvr-input" }
+cvr-gaze = { path = "../cvr-gaze" }
 red4ext-abi = { path = "../red4ext-abi" }
 cvr-crt = { path = "../cvr-crt" }
 cvr-gpu = { path = "../cvr-gpu" }

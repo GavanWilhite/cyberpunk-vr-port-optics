@@ -1,0 +1,11 @@
+[package]
+name = "cvr-gaze"
+description = "Eye-gaze logic with no platform dependency: the calibration, the blink hold, the look-at turn and the scanner zoom's dwell machine (the Cyberware prototype's intent, tested natively)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

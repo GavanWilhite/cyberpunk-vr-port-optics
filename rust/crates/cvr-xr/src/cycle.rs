@@ -110,6 +110,8 @@ pub unsafe extern "C" fn cvr_xr_cycle_hands(input: *const CycleHandsIn) {
         }
         // The Vive trackers (trackers.rs); the head as an XrPosef (orientation, then position).
         crate::trackers::cvr_trackers_locate(local, view, inp.hand_time, &head as *const Pose as *const openxr_sys::Posef);
+        // The eyes (eye_gaze.rs), against VIEW at the same instant.
+        crate::eye_gaze::cvr_eye_gaze_locate(view, inp.hand_time);
         let (grip_spaces, aim_spaces) = *crate::session::HAND_SPACES.lock().unwrap_or_else(|p| p.into_inner());
         let frame = crate::hands::HandsFrame {
             session,
